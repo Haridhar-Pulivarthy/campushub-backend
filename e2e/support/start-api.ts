@@ -99,6 +99,7 @@ async function assertMongoPortFree(): Promise<void> {
  */
 async function resetDbPath(): Promise<void> {
   await rm(E2E_DB_PATH, { recursive: true, force: true });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- E2E_DB_PATH is a constant under os.tmpdir(); no input reaches it
   await mkdir(E2E_DB_PATH, { recursive: true });
 }
 

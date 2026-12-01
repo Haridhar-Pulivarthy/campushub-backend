@@ -6,7 +6,13 @@
  */
 import type { Locator, Page } from "@playwright/test";
 
-import { flexibleSpaces, tomorrowInZone, zonedSlot } from "./support/dates.ts";
+import { signIn } from "./support/auth.ts";
+import {
+  anchoredPattern,
+  flexibleSpaces,
+  tomorrowInZone,
+  zonedSlot,
+} from "./support/dates.ts";
 import type { Slot } from "./support/dates.ts";
 import { E2E_STUDENT_ID } from "./support/e2e-env.ts";
 import { expect, test } from "./support/fixtures.ts";
@@ -42,12 +48,13 @@ async function expectNoBookingsShown(page: Page): Promise<void> {
   ).toHaveCount(0);
 }
 
-/** Load the app and confirm which student it is running as. */
+/**
+ * Load the app and sign in as the E2E student with a freshly minted token.
+ * The session lives only in memory, so every page load signs in again.
+ */
 async function openCampusHub(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.getByRole("banner")).toContainText(
-    `Current student: ${E2E_STUDENT_ID}`,
-  );
+  await signIn(page, E2E_STUDENT_ID);
 }
 
 async function filterByType(page: Page, label: string): Promise<void> {
@@ -133,8 +140,8 @@ test.describe("Feature: Reserve a campus resource", (): void => {
 
     await test.step(`Then I see a confirmation that "${roomName}" is booked from 10:00 to 11:00 tomorrow with status "Pending"`, async (): Promise<void> => {
       await expect(confirmation(page)).toHaveText(
-        new RegExp(
-          `^Booked ${roomName} from ${flexibleSpaces(start.display)} to ${flexibleSpaces(end.display)}\\. Status: Pending\\.$`,
+        anchoredPattern(
+          `Booked ${flexibleSpaces(roomName)} from ${flexibleSpaces(start.display)} to ${flexibleSpaces(end.display)}\\. Status: Pending\\.`,
         ),
       );
       await expect(bookingForm(page).getByRole("alert")).toHaveCount(0);
@@ -149,15 +156,15 @@ test.describe("Feature: Reserve a campus resource", (): void => {
       });
       await expect(item.getByText("Pending", { exact: true })).toBeVisible();
       await expect(
-        item.getByText(new RegExp(`^${flexibleSpaces(start.display)}$`)),
+        item.getByText(anchoredPattern(flexibleSpaces(start.display))),
       ).toBeVisible();
       await expect(
-        item.getByText(new RegExp(`^${flexibleSpaces(end.display)}$`)),
+        item.getByText(anchoredPattern(flexibleSpaces(end.display))),
       ).toBeVisible();
       await expect(
         item.getByRole("button", {
-          name: new RegExp(
-            `^Cancel reservation for ${roomName} starting ${flexibleSpaces(start.display)}$`,
+          name: anchoredPattern(
+            `Cancel reservation for ${flexibleSpaces(roomName)} starting ${flexibleSpaces(start.display)}`,
           ),
         }),
       ).toBeVisible();
@@ -235,8 +242,10 @@ test.describe("Feature: Reserve a campus resource", (): void => {
     });
     await test.step("And My Bookings shows that I have no active bookings", async (): Promise<void> => {
       await expectNoBookingsShown(page);
-      // Reloading fetches the list again from the server.
+      // Reloading fetches the list again from the server. The session is
+      // memory-only, so the reloaded page needs a new sign-in first.
       await page.reload();
+      await signIn(page, E2E_STUDENT_ID);
       await expectNoBookingsShown(page);
     });
     await test.step(`And "${roomName}" still has only one reservation tomorrow, held by "${OTHER_STUDENT_ID}" from 14:00 to 15:00`, async (): Promise<void> => {

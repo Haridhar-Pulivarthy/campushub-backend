@@ -8,7 +8,7 @@ parts of the app:
 | `src/`    | Backend — Express 5 + Mongoose 9 (TypeScript), port 3000; domain errors in `services/errors.ts`, one error handler in `middleware/errorHandler.ts`                        |
 | `client/` | Frontend — React 19 + TypeScript + Vite, port 5173; data and form logic in `src/hooks/` (`useResources`, `useCreateReservation`, `useUserReservations`, `useBookingForm`) |
 | `shared/` | API types used by both backend and client (`api.d.ts`, declarations only)                                                                                                 |
-| `docs/`   | OpenAPI contract (`openapi.yaml`), steering, verification, and refactoring records                                                                                        |
+| `docs/`   | OpenAPI contract (`openapi.yaml`), security audit and scan results, steering, verification, and refactoring records                                                       |
 
 Project rules for contributors (and AI assistants) are in `CLAUDE.md`.
 
@@ -46,6 +46,10 @@ Use two terminals.
 # Terminal 1 — database + backend (repository root)
 docker start campushub-mongo
 $env:MONGODB_URI = "mongodb://localhost:27017/campushub"
+# Signing secret for development tokens: random, at least 32 bytes, never
+# committed. Generate a new one per terminal session (or keep it in your own
+# git-ignored .env); tokens minted with an old secret stop working.
+$env:JWT_SECRET = node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
 npm run build; if ($?) { npm start }      # http://localhost:3000/api/v1
 ```
 
@@ -55,8 +59,15 @@ cd client
 npm run dev                                # open http://localhost:5173
 ```
 
-`MONGODB_URI` is required; the backend exits with `MissingEnvError` if it is
-not set in that terminal.
+`MONGODB_URI` and `JWT_SECRET` are required; the backend exits with
+`MissingEnvError` if either is not set in that terminal, and with
+`InvalidJwtSecretError` if the secret is shorter than 32 bytes or too
+repetitive. Optional: `RESERVATION_MAX_DURATION_MINUTES` (default 480) and
+`RESERVATION_MAX_ADVANCE_DAYS` (default 90) change the booking limits, and
+`RATE_LIMIT_API_PER_MINUTE` (default 300 per client IP) and
+`RATE_LIMIT_RESERVATION_WRITES_PER_MINUTE` (default 30 per user) change the
+rate limits. In development every browser reaches the API through the Vite
+proxy, so all of them share one IP budget.
 
 ### How the frontend reaches the backend
 
@@ -67,26 +78,57 @@ the backend needs no CORS configuration. The backend must be running for the
 UI to load data; if it is not, the UI shows a connection error with a Retry
 button.
 
-### Demo user
+### Signing in (development)
 
-There is no authentication. The UI books and lists reservations as
-**`student-001`** by default. To act as a different student, create
-`client/.env.local` (git-ignored) and restart `npm run dev`:
+Reservation endpoints require a bearer JWT. There is no login page or token
+endpoint and no production identity provider yet; for development you mint a
+token yourself with the backend's secret:
 
+```powershell
+# Terminal 3 — repository root, same $env:JWT_SECRET as Terminal 1
+$env:JWT_SECRET = "<the value from Terminal 1>"
+npm run --silent token:dev -- student-001        # prints a token valid 8 h
+npm run --silent token:dev -- student-002 30     # another student, 30 min
 ```
-VITE_CAMPUSHUB_USER_ID=u1
-```
+
+Open http://localhost:5173, paste the token into **Access token**, and select
+**Sign in**. The token is kept only in that tab's memory: reloading the page
+or selecting **Sign out** clears it, and the app returns to the sign-in form
+(with an explanation) if the server rejects the token. Never commit or share
+tokens; they are credentials.
+
+Manual check of the security behavior:
+
+1. Sign in as `student-001`, book a resource, and see it in My Bookings
+   with status Pending (the form has no user or status field).
+2. Cancel it from My Bookings.
+3. Book again, sign out, and sign in as `student-002`: My Bookings is
+   empty; `student-001`'s booking is not visible or cancellable.
+4. Optional, from PowerShell (`$t` is a `student-002` token):
+   `Invoke-RestMethod http://localhost:3000/api/v1/reservations/user/student-001 -Headers @{ Authorization = "Bearer $t" }`
+   fails with 403, and the same call without the header fails with 401.
+5. Restart the backend with a new `JWT_SECRET`: the open tab's next
+   reservation request is rejected and the app asks you to sign in again.
 
 ## API
 
 Base URL `http://localhost:3000/api/v1`; full contract in `docs/openapi.yaml`.
 
-| Method | Path                         | Purpose                                     |
-| ------ | ---------------------------- | ------------------------------------------- |
-| GET    | `/resources?type=`           | List resources (`ROOM`, `EQUIPMENT`, `LAB`) |
-| POST   | `/reservations`              | Create a reservation (409 on time conflict) |
-| GET    | `/reservations/user/:userId` | A user's non-cancelled reservations         |
-| PATCH  | `/reservations/:id/cancel`   | Cancel a reservation (idempotent)           |
+| Method | Path                         | Auth                | Purpose                                                       |
+| ------ | ---------------------------- | ------------------- | ------------------------------------------------------------- |
+| GET    | `/health`                    | Public              | Liveness check                                                |
+| GET    | `/resources?type=`           | Public              | List resources (`ROOM`, `EQUIPMENT`, `LAB`)                   |
+| POST   | `/reservations`              | Bearer              | Create a PENDING reservation for the caller (409 on conflict) |
+| GET    | `/reservations/user/:userId` | Bearer, own id only | The caller's non-cancelled reservations                       |
+| PATCH  | `/reservations/:id/cancel`   | Bearer, owner only  | Cancel one of the caller's reservations (idempotent)          |
+
+Missing or invalid tokens get 401; another user's data gets 403; too many
+requests get 429 (with `Retry-After` and `RateLimit` headers). Request bodies
+must be uncompressed UTF-8 JSON of at most 100 kB (otherwise 415 or 413).
+Simultaneous bookings of the same resource are serialized, so exactly one
+wins and the rest get 409 (single backend process only). See
+`docs/security-audit.md` for the security model and its limitations, and
+`docs/security-scan-results.md` for scan results.
 
 ## Verification
 
@@ -97,13 +139,24 @@ Automated checks:
 npm run typecheck
 npm run lint
 npm run build
+npm test                 # Jest + Supertest (in-memory MongoDB)
+npm run test:scripts     # auto-heal policy, workflow, and suppression tests
+
+# Security scans (also run by the CI `security` job)
+npm run lint:security    # eslint-plugin-security, zero warnings allowed
+npm run audit:ci         # npm audit, fails on high or critical
 
 # Frontend
 cd client
 npm run typecheck
 npm run lint
 npm run build
+npm run audit:ci
 ```
+
+`npm audit` at the root still reports 18 moderate advisories in Jest's
+development dependencies; the only fix is a forced Jest downgrade, so they
+are deferred (see `docs/security-scan-results.md`).
 
 ### End-to-end tests (Playwright)
 
@@ -132,6 +185,10 @@ npx playwright test --ui                   # interactive UI mode
   directory), empties the reservations and resources before every test
   (each browser, repeat, and retry), and seeds that scenario's data. Bookings
   themselves always go through the browser.
+- **Authentication:** `playwright.config.ts` generates a random JWT secret
+  for each run and passes it only to the API server. Specs mint tokens with
+  it (`e2e/support/auth.ts`) and sign in through the UI; nothing is
+  committed and the Vite server never sees the secret.
 - **Locale and time zone:** browsers run in `en-US` / `America/Los_Angeles`,
   and booking times are always "tomorrow" in that zone, so results do not
   depend on the host's time zone or the date.

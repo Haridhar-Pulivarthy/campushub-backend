@@ -15,7 +15,12 @@ import StatusMessage from "./StatusMessage.tsx";
 import styles from "./UserReservations.module.css";
 
 export interface UserReservationsProps {
+  /** The signed-in user. */
   userId: string;
+  /** Bearer token from the session. */
+  accessToken: string;
+  /** Called when the server rejects the token (401). */
+  onUnauthorized: () => void;
   /** Changing this value reloads the list (e.g. after a new booking). */
   refreshToken: number;
 }
@@ -81,10 +86,12 @@ function ReservationItem({
 
 function UserReservations({
   userId,
+  accessToken,
+  onUnauthorized,
   refreshToken,
 }: UserReservationsProps): ReactElement {
   const { reservations, isLoading, loadError, reload, cancelStates, cancel } =
-    useUserReservations(userId, refreshToken);
+    useUserReservations(userId, accessToken, refreshToken, onUnauthorized);
   // Names come from the full, unfiltered resource list so they do not depend
   // on the directory's current type filter.
   const { state: resourcesState, retry: retryResources } = useResources();

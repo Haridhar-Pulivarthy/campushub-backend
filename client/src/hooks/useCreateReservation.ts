@@ -1,5 +1,6 @@
 /**
- * Submits a new reservation and tracks the request's state.
+ * Submits a new reservation and tracks the request's state. A 401 ends the
+ * session (onUnauthorized) as well as showing an error.
  */
 import { useRef, useState } from "react";
 
@@ -7,7 +8,11 @@ import type {
   CreateReservationRequest,
   Reservation,
 } from "../../../shared/api.d.ts";
-import { createReservation, isConflictError } from "../api/campushubApi.ts";
+import {
+  createReservation,
+  isConflictError,
+  isUnauthorizedError,
+} from "../api/campushubApi.ts";
 import { getErrorMessage } from "../utils/errors.ts";
 
 export const CONFLICT_MESSAGE =
@@ -34,7 +39,14 @@ export interface UseCreateReservationResult {
   reset: () => void;
 }
 
-export function useCreateReservation(): UseCreateReservationResult {
+/**
+ * @param accessToken - Bearer token from the session.
+ * @param onUnauthorized - Called when the server rejects the token (401).
+ */
+export function useCreateReservation(
+  accessToken: string,
+  onUnauthorized: () => void,
+): UseCreateReservationResult {
   const [state, setState] = useState<CreateReservationState>({
     status: "idle",
   });
@@ -51,10 +63,13 @@ export function useCreateReservation(): UseCreateReservationResult {
     inFlight.current = true;
     setState({ status: "submitting" });
     try {
-      const reservation = await createReservation(payload);
+      const reservation = await createReservation(payload, accessToken);
       setState({ status: "success", reservation, resourceName });
       return reservation;
     } catch (err) {
+      if (isUnauthorizedError(err)) {
+        onUnauthorized();
+      }
       setState(
         isConflictError(err)
           ? { status: "conflict", message: CONFLICT_MESSAGE }

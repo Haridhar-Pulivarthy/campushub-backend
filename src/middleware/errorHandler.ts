@@ -4,8 +4,12 @@
  * Express 5 forwards anything a route handler throws, including rejected
  * promises from async controllers, to this middleware. It is the only place
  * that turns errors into HTTP responses:
- *   - malformed or unreadable JSON bodies   -> 400 INVALID_BODY
- *   - DomainError (services/errors.ts)      -> 400/404/409 with its code
+ *   - body-parser client errors (bodyParsing.ts):
+ *       oversized body                      -> 413 PAYLOAD_TOO_LARGE
+ *       compressed body / non-UTF-8 charset -> 415 UNSUPPORTED_ENCODING
+ *       malformed JSON, anything else 4xx   -> 400 INVALID_BODY
+ *   - DomainError (services/errors.ts)      -> 400/401/403/404/409/429 with its code
+ *     (401 also sends a WWW-Authenticate: Bearer challenge, RFC 6750)
  *   - anything else                         -> logged, generic 500
  * Responses use the OpenAPI ErrorResponse shape and never expose internals.
  */
@@ -15,26 +19,74 @@ import type { ErrorResponse } from "../../shared/api.js";
 import {
   ConflictError,
   DomainError,
+  ForbiddenError,
   NotFoundError,
+  TooManyRequestsError,
+  UnauthorizedError,
   ValidationError,
 } from "../services/errors.js";
+import { MAX_JSON_BODY_BYTES } from "./bodyParsing.js";
+
+/** Challenge sent with every 401; never says why a credential failed. */
+const BEARER_CHALLENGE = 'Bearer realm="campushub"';
 
 /**
- * True for client errors raised by express.json() (e.g. malformed JSON),
- * which carry a 4xx `status` and a string `type` such as
- * "entity.parse.failed".
+ * The `type` of a client error raised by express.json() (it carries a 4xx
+ * `status` and a string `type` such as "entity.parse.failed"), or
+ * undefined for any other error.
  */
-function isBodyParserClientError(err: unknown): boolean {
+function bodyParserErrorType(err: unknown): string | undefined {
   if (typeof err !== "object" || err === null) {
-    return false;
+    return undefined;
   }
   const { status, type } = err as { status?: unknown; type?: unknown };
-  return (
-    typeof type === "string" &&
+  return typeof type === "string" &&
     typeof status === "number" &&
     status >= 400 &&
     status < 500
-  );
+    ? type
+    : undefined;
+}
+
+/** Status and body for a body-parser client error. */
+function bodyParserResponse(type: string): {
+  status: number;
+  body: ErrorResponse;
+} {
+  switch (type) {
+    case "entity.too.large":
+      return {
+        status: 413,
+        body: {
+          code: "PAYLOAD_TOO_LARGE",
+          message: `Request body must be at most ${MAX_JSON_BODY_BYTES / 1024} kB`,
+        },
+      };
+    case "encoding.unsupported":
+      return {
+        status: 415,
+        body: {
+          code: "UNSUPPORTED_ENCODING",
+          message: "Compressed request bodies are not supported",
+        },
+      };
+    case "charset.unsupported":
+      return {
+        status: 415,
+        body: {
+          code: "UNSUPPORTED_ENCODING",
+          message: "Request body must be UTF-8 encoded JSON",
+        },
+      };
+    default:
+      return {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          message: "Request body must be valid JSON",
+        },
+      };
+  }
 }
 
 /** HTTP status for a domain error, or undefined for an unmapped subclass. */
@@ -42,11 +94,20 @@ function statusFor(err: DomainError): number | undefined {
   if (err instanceof ValidationError) {
     return 400;
   }
+  if (err instanceof UnauthorizedError) {
+    return 401;
+  }
+  if (err instanceof ForbiddenError) {
+    return 403;
+  }
   if (err instanceof NotFoundError) {
     return 404;
   }
   if (err instanceof ConflictError) {
     return 409;
+  }
+  if (err instanceof TooManyRequestsError) {
+    return 429;
   }
   return undefined;
 }
@@ -63,13 +124,11 @@ export function errorHandler(
     return;
   }
 
-  // Unparseable request bodies are invalid requests (400), not server errors.
-  if (isBodyParserClientError(err)) {
-    const body: ErrorResponse = {
-      code: "INVALID_BODY",
-      message: "Request body must be valid JSON",
-    };
-    res.status(400).json(body);
+  // Unreadable request bodies are client errors (4xx), not server errors.
+  const parseErrorType = bodyParserErrorType(err);
+  if (parseErrorType !== undefined) {
+    const { status, body } = bodyParserResponse(parseErrorType);
+    res.status(status).json(body);
     return;
   }
 
@@ -77,6 +136,9 @@ export function errorHandler(
     const status = statusFor(err);
     if (status !== undefined) {
       const body: ErrorResponse = { code: err.code, message: err.message };
+      if (status === 401) {
+        res.set("WWW-Authenticate", BEARER_CHALLENGE);
+      }
       res.status(status).json(body);
       return;
     }

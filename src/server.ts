@@ -7,7 +7,12 @@
  */
 import { createApp } from "./app.js";
 import { connectDatabase } from "./config/database.js";
-import { getMongoUri } from "./config/env.js";
+import {
+  getJwtSecret,
+  getMongoUri,
+  getRateLimitConfig,
+  getReservationPolicy,
+} from "./config/env.js";
 
 const DEFAULT_PORT = 3000 as const;
 
@@ -20,9 +25,17 @@ function resolvePort(): number {
   return Number.isNaN(parsed) ? DEFAULT_PORT : parsed;
 }
 
-/** Connect to MongoDB, then start serving HTTP requests. */
+/**
+ * Validate configuration, connect to MongoDB, then start serving HTTP
+ * requests. Auth and policy settings are read here so a missing or weak
+ * JWT_SECRET stops startup instead of failing the first request.
+ */
 async function start(): Promise<void> {
-  await connectDatabase(getMongoUri());
+  const mongoUri = getMongoUri();
+  getJwtSecret();
+  getReservationPolicy();
+  getRateLimitConfig();
+  await connectDatabase(mongoUri);
 
   const app = createApp();
   const port = resolvePort();

@@ -1,14 +1,17 @@
 # Lab 8: Auto-Healing CI
 
-`.github/workflows/ci.yml` runs four jobs on pushes and pull requests to
-`main`:
+`.github/workflows/ci.yml` runs these jobs on pushes and pull requests to
+`main` (auto-heal was split into four jobs in Lab 10, CH-15):
 
-| Job                 | Runs when                             | Permissions                               | What it does                                                                                                                                       |
-| ------------------- | ------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backend`           | always                                | read                                      | `npm ci`, lint, auto-heal policy tests, Jest (`--ci`). Saves Jest output as the `jest-results` artifact (`test-results.log`) even when tests fail. |
-| `client`            | always                                | read                                      | `npm ci` and lint in `client/`.                                                                                                                    |
-| `auto-heal`         | Jest failed on a same-repository PR   | read                                      | One AI repair attempt, then lint, typecheck, and the full Jest suite on the patched code.                                                          |
-| `auto-heal-publish` | `auto-heal` produced a verified patch | `contents: write`, `pull-requests: write` | Pushes `fix/auto-heal-<run_id>` and opens a PR into the original PR's branch.                                                                      |
+| Job                 | Runs when                           | Permissions / secrets                                      | What it does                                                                                                                                 |
+| ------------------- | ----------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend`           | always                              | read                                                       | `npm ci`, lint, auto-heal script tests, Jest (`--ci`). Saves Jest output as the `jest-results` artifact even when tests fail.                |
+| `client`            | always                              | read                                                       | `npm ci` and lint in `client/`.                                                                                                              |
+| `security`          | always                              | read                                                       | Lab 10: `npm run audit:ci` (root and client; fails on high or critical) and `npm run lint:security`. Never triggers auto-heal.               |
+| `auto-heal`         | Jest failed on a same-repository PR | read; **no secrets**                                       | Re-runs Jest on the PR head commit (PR code) and uploads the log.                                                                            |
+| `auto-heal-repair`  | the failure reproduced              | read; **`ANTHROPIC_API_KEY` on one step**                  | One AI request using only base-branch tools. Runs **no PR code**. Checks the edits and packages the patch; its SHA-256 becomes a job output. |
+| `auto-heal-verify`  | a repair was applied                | read; **no secrets**                                       | Checks the patch hash, applies it, re-checks scope, then lint, typecheck, security lint, and Jest on the patched code.                       |
+| `auto-heal-publish` | every verify check passed           | `contents: write`, `pull-requests: write`; no project code | Re-checks hash and scope, writes the PR text, pushes `fix/auto-heal-<run_id>`, and opens a PR into the original PR's branch.                 |
 
 ## When auto-heal runs
 
@@ -33,32 +36,62 @@ from the head-commit run (not the merge-commit CI log), the PR diff, all of
 `CLAUDE.md`. The answer is structured JSON with a diagnosis and whole-file
 replacements. Nothing the model writes is executed as a command.
 
-Edits are accepted only for existing, tracked `src/**/*.ts` application files,
-at most three. Rejected:
+Edits are accepted only for existing, tracked application files under
+`src/`: controllers, services, and models. At most three. Rejected
+(names compared case-insensitively):
 
 - tests (`__tests__/`, `*.test.ts`, `*.spec.ts`) and `src/test/`
-- `src/config/`, `.d.ts` files, and every file outside `src/`: configuration,
-  dependencies, workflows, docs, and scripts
-- new, deleted, or renamed files
-- new `eslint-disable`, `@ts-ignore`, `@ts-nocheck`, or `@ts-expect-error`
-  comments
+- security controls (Lab 10, CH-16): `src/middleware/` (authentication,
+  authorization, sanitization, rate limiting, headers, body parsing, errors),
+  `src/routes/` (which middleware guards which route), `src/app.ts`,
+  `src/server.ts`, `src/config/`, `src/types/`, and
+  `src/services/resourceLock.ts`
+- `.d.ts` files and every file outside `src/`: configuration, dependencies,
+  workflows, docs, and scripts
+- new, deleted, renamed, or type-changed files
+- any added, changed, widened, or duplicated suppression or inline lint
+  configuration (Lab 10, CH-14): `eslint-disable*`, `eslint-enable`,
+  `/* eslint rule: … */`, `eslint-env`, `global(s)`, `exported`,
+  `@ts-ignore`, `@ts-nocheck`, `@ts-expect-error`. Existing
+  developer-approved suppression lines may be kept or removed.
 
 If any edit breaks the policy, the whole answer is discarded. The rules live in
 `scripts/auto-heal/policy.ts` and are tested by `npm run test:scripts`.
-`check-changes.ts` checks the working tree again after verification and again
-in the publish job after the patch is applied.
+`check-changes.ts` applies the same path and content checks again in the
+repair job (before packaging), the verify job (before any project code runs),
+and the publish job (after the patch is applied).
 
-The repair scripts are checked out from the PR's base commit (`.heal-tools/`),
-and their dependencies (including the Anthropic SDK) are installed there from
-the base lockfile. A PR cannot change the code or packages that hold the API
-key or enforce the policy.
-The API key is set only on the repair step. Lint, typecheck, and Jest run the
-patched code without the key or a Git token.
+The repair scripts are checked out from the PR's base commit, and their
+dependencies (including the Anthropic SDK) are installed from the base
+lockfile with `--ignore-scripts`. A PR cannot change the code or packages
+that hold the API key or enforce the policy.
+
+**Isolation (Lab 10, CH-15).** The API key exists only in
+`auto-heal-repair`, on a fresh runner that executes no PR code. Without
+`npm ci`, npm scripts, or tests in the PR tree, nothing the PR controls can
+plant environment variables (`GITHUB_ENV`, `GITHUB_PATH`, `NODE_OPTIONS`)
+or binaries before the key is used. The PR tree (`pr/`) and the tools
+(`tools/`) are separate directories. Jobs exchange only artifacts. The
+patch is packaged before any code runs, and its SHA-256 is checked before
+verification and before publishing. Lint, typecheck, security lint, and Jest
+run the patched code without the key or a Git token.
+
+**Logging (Lab 10, CH-17).** Model text (diagnosis, PR title) and file names
+from a patch are printed inside `::stop-commands::<random token>`, so the
+runner cannot interpret them as workflow commands. Data in `::error::`
+annotations is escaped.
+
+**Remaining limits.** These workflow changes were validated by
+`scripts/auto-heal/workflow.test.ts` and a local dry-run simulation, not yet
+on GitHub-hosted runners. Under `pull_request`, a same-repository PR can
+still edit the workflow file itself. Policy changes take effect for PRs whose
+base branch already contains them, because the tools are checked out from
+the base.
 
 ## Publishing
 
-A repair is published only if lint, typecheck, and Jest all pass and an allowed
-`src/` diff exists. The publish job runs no project code. It first aborts if
+A repair is published only if lint, typecheck, security lint, and Jest all
+pass and an allowed `src/` diff exists. The publish job runs no project code. It first aborts if
 the original PR is closed or its head has moved past the tested failing SHA.
 Otherwise it applies the verified patch, commits it to
 `fix/auto-heal-<run_id>`, and opens a PR whose base is the original PR's
@@ -97,7 +130,7 @@ verification runs before the PR is opened.
 ## Local checks (no API calls)
 
 ```sh
-npm run test:scripts   # edit-policy unit tests (node:test)
+npm run test:scripts   # policy, text, workflow-structure, and suppression tests (node:test)
 npm run typecheck      # includes tsc -p scripts
 npm run lint           # includes scripts/
 ```

@@ -27,8 +27,10 @@ export interface BookingFieldErrors {
 export interface UseBookingFormOptions {
   /** The resource chosen in the directory, or null if none is selected. */
   resource: Resource | null;
-  /** Sent as the reservation's userId. */
-  userId: string;
+  /** Bearer token from the session; the server derives the owner from it. */
+  accessToken: string;
+  /** Called when the server rejects the token (401). */
+  onUnauthorized: () => void;
   /** Called once a reservation has been created. */
   onBooked: (reservation: Reservation) => void;
 }
@@ -94,13 +96,18 @@ function validate(
 
 export function useBookingForm({
   resource,
-  userId,
+  accessToken,
+  onUnauthorized,
   onBooked,
 }: UseBookingFormOptions): UseBookingFormResult {
   const [startInput, setStartInput] = useState<string>("");
   const [endInput, setEndInput] = useState<string>("");
   const [fieldErrors, setFieldErrors] = useState<BookingFieldErrors>({});
-  const { state, submit: createReservation, reset } = useCreateReservation();
+  const {
+    state,
+    submit: createReservation,
+    reset,
+  } = useCreateReservation(accessToken, onUnauthorized);
 
   // Selecting a different resource makes earlier feedback outdated. The
   // entered times are kept so the student can try another resource for the
@@ -145,10 +152,10 @@ export function useBookingForm({
     }
     setFieldErrors({});
 
-    // status is omitted so the backend applies its default (PENDING).
+    // No userId or status: the backend takes the owner from the token and
+    // always creates PENDING reservations.
     const payload: CreateReservationRequest = {
       resourceId: result.resource.id,
-      userId,
       startTime: result.startTime,
       endTime: result.endTime,
     };

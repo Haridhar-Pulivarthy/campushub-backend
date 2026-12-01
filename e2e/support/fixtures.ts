@@ -78,6 +78,7 @@ interface TestFixtures {
 
 /** Real, absolute path; case-insensitive on Windows. */
 async function canonicalPath(p: string): Promise<string> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- test-only; p is the data directory reported by the local E2E mongod, compared with the constant E2E_DB_PATH
   const resolved = await realpath(path.resolve(p));
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
@@ -197,8 +198,7 @@ const database: E2eDatabase = {
 
 export const test = base.extend<TestFixtures, WorkerFixtures>({
   workerDb: [
-    // Playwright requires object destructuring for the fixtures argument.
-    // eslint-disable-next-line no-empty-pattern
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires object destructuring for the fixtures argument, and this worker fixture uses none
     async ({}, use: (value: E2eDatabase) => Promise<void>): Promise<void> => {
       await mongoose.connect(E2E_MONGO_URI, {
         serverSelectionTimeoutMS: SERVER_SELECTION_TIMEOUT_MS,
