@@ -5,13 +5,16 @@
  * run ends. The backend runs against an in-memory MongoDB (e2e/support/
  * start-api.ts), never the development database. reuseExistingServer is off
  * so a run fails, rather than reusing a dev server, if a port is already busy.
+ * A random JWT signing secret is generated for each run (never committed and
+ * never given to the Vite server); specs sign in through the UI with tokens
+ * minted from it (e2e/support/auth.ts).
  */
 import { defineConfig, devices } from "@playwright/test";
 
 import {
   E2E_LOCALE,
-  E2E_STUDENT_ID,
   E2E_TIME_ZONE,
+  ensureE2eJwtSecret,
 } from "./e2e/support/e2e-env.ts";
 
 /** Vite dev server; it proxies /api to the backend on port 3000. */
@@ -19,6 +22,7 @@ const WEB_ORIGIN = "http://localhost:5173";
 const API_HEALTH_URL = "http://localhost:3000/api/v1/health";
 
 const isCI: boolean = process.env["CI"] !== undefined;
+const jwtSecret: string = ensureE2eJwtSecret();
 
 export default defineConfig({
   testDir: "./e2e",
@@ -51,6 +55,8 @@ export default defineConfig({
       reuseExistingServer: false,
       // Covers the build and a first-run mongod download.
       timeout: 180_000,
+      // Overrides any JWT_SECRET in the shell with this run's secret.
+      env: { JWT_SECRET: jwtSecret },
       stdout: "pipe",
       // POSIX only; Windows always force-kills the process tree.
       gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
@@ -62,7 +68,6 @@ export default defineConfig({
       url: WEB_ORIGIN,
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { VITE_CAMPUSHUB_USER_ID: E2E_STUDENT_ID },
     },
   ],
 });

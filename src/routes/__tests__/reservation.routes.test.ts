@@ -3,18 +3,21 @@ import { Types } from "mongoose";
 import request from "supertest";
 
 import type { Resource } from "../../../shared/api.js";
-import { createApp } from "../../app.js";
 import { ReservationModel } from "../../models/Reservation.model.js";
 import type { IReservation } from "../../models/Reservation.model.js";
 import { ResourceModel } from "../../models/Resource.model.js";
+import { createFunctionalTestApp } from "../../test/app.js";
+import { bearerFor } from "../../test/auth.js";
+import { futureInstant, futureSlot } from "../../test/times.js";
 
 const RESERVATIONS_PATH = "/api/v1/reservations";
 const RESOURCES_PATH = "/api/v1/resources";
 
 const UNKNOWN_OBJECT_ID = "507f1f77bcf86cd799439011";
 const USER_ID = "student-001";
-const SLOT_START = "2030-01-15T10:00:00.000Z";
-const SLOT_END = "2030-01-15T11:00:00.000Z";
+const OTHER_USER_ID = "student-002";
+// Two days ahead, 10:00-11:00 UTC: always inside the reservation policy.
+const { startTime: SLOT_START, endTime: SLOT_END } = futureSlot(2, 10);
 
 async function seedResource(
   overrides: Partial<Omit<Resource, "id">> = {},
@@ -45,7 +48,16 @@ async function seedReservation(
 }
 
 describe("reservation routes", (): void => {
-  const app: Express = createApp();
+  const app: Express = createFunctionalTestApp();
+  // Every reservation route requires a bearer token; authentication and
+  // authorization failures are covered in security.routes.test.ts.
+  let auth: string;
+  let otherAuth: string;
+
+  beforeAll(async (): Promise<void> => {
+    auth = await bearerFor(USER_ID);
+    otherAuth = await bearerFor(OTHER_USER_ID);
+  });
 
   describe("POST /api/v1/reservations", (): void => {
     let resourceId: string;
@@ -54,13 +66,11 @@ describe("reservation routes", (): void => {
       resourceId = await seedResource();
     });
 
-    it("returns 201 and persists the reservation", async (): Promise<void> => {
-      const response = await request(app).post(RESERVATIONS_PATH).send({
-        resourceId,
-        userId: USER_ID,
-        startTime: SLOT_START,
-        endTime: SLOT_END,
-      });
+    it("returns 201 and persists the reservation for the caller", async (): Promise<void> => {
+      const response = await request(app)
+        .post(RESERVATIONS_PATH)
+        .set("Authorization", auth)
+        .send({ resourceId, startTime: SLOT_START, endTime: SLOT_END });
 
       const persisted = await ReservationModel.findOne().orFail().exec();
       expect(response.status).toBe(201);
@@ -80,19 +90,19 @@ describe("reservation routes", (): void => {
     });
 
     it("returns 409 for a sequential overlapping booking", async (): Promise<void> => {
-      const first = await request(app).post(RESERVATIONS_PATH).send({
-        resourceId,
-        userId: USER_ID,
-        startTime: SLOT_START,
-        endTime: SLOT_END,
-      });
+      const first = await request(app)
+        .post(RESERVATIONS_PATH)
+        .set("Authorization", auth)
+        .send({ resourceId, startTime: SLOT_START, endTime: SLOT_END });
 
-      const second = await request(app).post(RESERVATIONS_PATH).send({
-        resourceId,
-        userId: "student-002",
-        startTime: "2030-01-15T10:30:00.000Z",
-        endTime: "2030-01-15T11:30:00.000Z",
-      });
+      const second = await request(app)
+        .post(RESERVATIONS_PATH)
+        .set("Authorization", otherAuth)
+        .send({
+          resourceId,
+          startTime: futureInstant(2, 10, 30),
+          endTime: futureInstant(2, 11, 30),
+        });
 
       expect(first.status).toBe(201);
       expect(second.status).toBe(409);
@@ -104,12 +114,10 @@ describe("reservation routes", (): void => {
     });
 
     it("returns 400 for a malformed date without persisting", async (): Promise<void> => {
-      const response = await request(app).post(RESERVATIONS_PATH).send({
-        resourceId,
-        userId: USER_ID,
-        startTime: "not-a-date",
-        endTime: SLOT_END,
-      });
+      const response = await request(app)
+        .post(RESERVATIONS_PATH)
+        .set("Authorization", auth)
+        .send({ resourceId, startTime: "not-a-date", endTime: SLOT_END });
 
       expect(response.status).toBe(400);
       expect(response.body).toEqual({
@@ -119,31 +127,37 @@ describe("reservation routes", (): void => {
       await expect(ReservationModel.countDocuments()).resolves.toBe(0);
     });
 
-    it.each(["resourceId", "userId", "startTime", "endTime"])(
+    // Approved contract change: userId is no longer a request field (the
+    // owner comes from the token), so it is not required or listed.
+    it.each(["resourceId", "startTime", "endTime"])(
       "returns 400 without persisting when %s is missing",
       async (field: string): Promise<void> => {
-        const body: Record<string, unknown> = {
-          resourceId,
-          userId: USER_ID,
-          startTime: SLOT_START,
-          endTime: SLOT_END,
-        };
-        delete body[field];
+        const body = Object.fromEntries(
+          Object.entries({
+            resourceId,
+            startTime: SLOT_START,
+            endTime: SLOT_END,
+          }).filter(([key]: [string, string]): boolean => key !== field),
+        );
 
-        const response = await request(app).post(RESERVATIONS_PATH).send(body);
+        const response = await request(app)
+          .post(RESERVATIONS_PATH)
+          .set("Authorization", auth)
+          .send(body);
 
         expect(response.status).toBe(400);
         expect(response.body).toEqual({
           code: "INVALID_BODY",
-          message:
-            "resourceId, userId, startTime, and endTime are required strings",
+          message: "resourceId, startTime, and endTime are required strings",
         });
         await expect(ReservationModel.countDocuments()).resolves.toBe(0);
       },
     );
 
     it("returns 400 when the request has no body", async (): Promise<void> => {
-      const response = await request(app).post(RESERVATIONS_PATH);
+      const response = await request(app)
+        .post(RESERVATIONS_PATH)
+        .set("Authorization", auth);
 
       expect(response.status).toBe(400);
       expect(response.body).toEqual({
@@ -159,21 +173,10 @@ describe("reservation routes", (): void => {
         { resourceId: "not-an-object-id" },
         "resourceId must be a valid ObjectId",
       ],
-      ["a blank userId", { userId: " " }, "userId is required"],
       [
         "a malformed endTime",
         { endTime: "not-a-date" },
         "endTime must be a valid ISO-8601 date-time",
-      ],
-      [
-        "an unknown status",
-        { status: "DONE" },
-        "status must be PENDING, CONFIRMED, or CANCELLED",
-      ],
-      [
-        "a non-string status",
-        { status: 1 },
-        "status must be PENDING, CONFIRMED, or CANCELLED",
       ],
     ])(
       "returns 400 without persisting for %s",
@@ -184,9 +187,9 @@ describe("reservation routes", (): void => {
       ): Promise<void> => {
         const response = await request(app)
           .post(RESERVATIONS_PATH)
+          .set("Authorization", auth)
           .send({
             resourceId,
-            userId: USER_ID,
             startTime: SLOT_START,
             endTime: SLOT_END,
             ...overrides,
@@ -201,12 +204,14 @@ describe("reservation routes", (): void => {
     it("returns 400 for an unavailable resource", async (): Promise<void> => {
       const unavailableId = await seedResource({ isAvailable: false });
 
-      const response = await request(app).post(RESERVATIONS_PATH).send({
-        resourceId: unavailableId,
-        userId: USER_ID,
-        startTime: SLOT_START,
-        endTime: SLOT_END,
-      });
+      const response = await request(app)
+        .post(RESERVATIONS_PATH)
+        .set("Authorization", auth)
+        .send({
+          resourceId: unavailableId,
+          startTime: SLOT_START,
+          endTime: SLOT_END,
+        });
 
       expect(response.status).toBe(400);
       expect(response.body).toEqual({
@@ -216,19 +221,37 @@ describe("reservation routes", (): void => {
       await expect(ReservationModel.countDocuments()).resolves.toBe(0);
     });
 
-    it("persists an explicitly requested status", async (): Promise<void> => {
-      const response = await request(app).post(RESERVATIONS_PATH).send({
-        resourceId,
-        userId: USER_ID,
-        startTime: SLOT_START,
-        endTime: SLOT_END,
-        status: "CONFIRMED",
-      });
+    // Approved contract change (Lab 10, CH-05): clients can no longer choose
+    // a status, so this replaces "persists an explicitly requested status"
+    // and the old unknown/non-string status rows above.
+    it.each<[string, unknown]>([
+      ["CONFIRMED", "CONFIRMED"],
+      ["PENDING", "PENDING"],
+      ["CANCELLED", "CANCELLED"],
+      ["an unknown status", "DONE"],
+      ["a non-string status", 1],
+    ])(
+      "returns 400 without persisting for a requested status of %s",
+      async (_label: string, status: unknown): Promise<void> => {
+        const response = await request(app)
+          .post(RESERVATIONS_PATH)
+          .set("Authorization", auth)
+          .send({
+            resourceId,
+            startTime: SLOT_START,
+            endTime: SLOT_END,
+            status,
+          });
 
-      const persisted = await ReservationModel.findOne().orFail().exec();
-      expect(response.status).toBe(201);
-      expect(persisted.status).toBe("CONFIRMED");
-    });
+        expect(response.status).toBe(400);
+        expect(response.body).toEqual({
+          code: "INVALID_BODY",
+          message:
+            "status is not accepted; new reservations are always PENDING",
+        });
+        await expect(ReservationModel.countDocuments()).resolves.toBe(0);
+      },
+    );
   });
 
   describe("PATCH /api/v1/reservations/:id/cancel", (): void => {
@@ -236,9 +259,9 @@ describe("reservation routes", (): void => {
       const resourceId = await seedResource();
       const id = await seedReservation(resourceId);
 
-      const response = await request(app).patch(
-        `${RESERVATIONS_PATH}/${id}/cancel`,
-      );
+      const response = await request(app)
+        .patch(`${RESERVATIONS_PATH}/${id}/cancel`)
+        .set("Authorization", auth);
 
       const persisted = await ReservationModel.findById(id).orFail().exec();
       expect(response.status).toBe(200);
@@ -250,18 +273,18 @@ describe("reservation routes", (): void => {
       const resourceId = await seedResource();
       const id = await seedReservation(resourceId, { status: "CANCELLED" });
 
-      const response = await request(app).patch(
-        `${RESERVATIONS_PATH}/${id}/cancel`,
-      );
+      const response = await request(app)
+        .patch(`${RESERVATIONS_PATH}/${id}/cancel`)
+        .set("Authorization", auth);
 
       expect(response.status).toBe(200);
       expect(response.body).toMatchObject({ id, status: "CANCELLED" });
     });
 
     it("returns 404 for an unknown reservation", async (): Promise<void> => {
-      const response = await request(app).patch(
-        `${RESERVATIONS_PATH}/${UNKNOWN_OBJECT_ID}/cancel`,
-      );
+      const response = await request(app)
+        .patch(`${RESERVATIONS_PATH}/${UNKNOWN_OBJECT_ID}/cancel`)
+        .set("Authorization", auth);
 
       expect(response.status).toBe(404);
       expect(response.body).toEqual({
@@ -276,9 +299,9 @@ describe("reservation routes", (): void => {
     ])(
       "returns 400 for %s",
       async (_label: string, id: string, message: string): Promise<void> => {
-        const response = await request(app).patch(
-          `${RESERVATIONS_PATH}/${id}/cancel`,
-        );
+        const response = await request(app)
+          .patch(`${RESERVATIONS_PATH}/${id}/cancel`)
+          .set("Authorization", auth);
 
         expect(response.status).toBe(400);
         expect(response.body).toEqual({
@@ -294,11 +317,11 @@ describe("reservation routes", (): void => {
       const resourceId = await seedResource();
       const activeId = await seedReservation(resourceId);
       await seedReservation(resourceId, { status: "CANCELLED" });
-      await seedReservation(resourceId, { userId: "student-002" });
+      await seedReservation(resourceId, { userId: OTHER_USER_ID });
 
-      const response = await request(app).get(
-        `${RESERVATIONS_PATH}/user/${USER_ID}`,
-      );
+      const response = await request(app)
+        .get(`${RESERVATIONS_PATH}/user/${USER_ID}`)
+        .set("Authorization", auth);
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual([
@@ -314,7 +337,9 @@ describe("reservation routes", (): void => {
     });
 
     it("returns 400 for a blank user id", async (): Promise<void> => {
-      const response = await request(app).get(`${RESERVATIONS_PATH}/user/%20`);
+      const response = await request(app)
+        .get(`${RESERVATIONS_PATH}/user/%20`)
+        .set("Authorization", auth);
 
       expect(response.status).toBe(400);
       expect(response.body).toEqual({

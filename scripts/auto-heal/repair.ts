@@ -32,7 +32,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { git, splitNul } from "./git.ts";
 import { checkRepairContent, checkRepairPath } from "./policy.ts";
 import type { RepairRecord } from "./record.ts";
-import { stripAnsi } from "./text.ts";
+import { escapeCommandData, logUntrusted, stripAnsi } from "./text.ts";
 
 const DEFAULT_MODEL = "claude-opus-5-5";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -121,6 +121,7 @@ How to repair:
 A script applies your answer, then ESLint, tsc, and the full Jest suite run before a human reviews the result. Commands you suggest are not run.`;
 
 function requireEnv(name: string): string {
+  // eslint-disable-next-line security/detect-object-injection -- callers pass fixed names (TEST_LOG, OUT_DIR, ...); the variable name is a constant chosen by this code, not input; reading process.env by name is not an injection sink
   const value = process.env[name];
   if (value === undefined || value.length === 0) {
     throw new Error(`Missing required environment variable ${name}`);
@@ -159,6 +160,7 @@ async function buildPrompt(
   headSha: string,
 ): Promise<string> {
   const log = keepTail(
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- TEST_LOG is set by the workflow to the downloaded Jest log under RUNNER_TEMP
     stripAnsi(await readFile(testLog, "utf8")),
     MAX_LOG_CHARS,
     "log truncated",
@@ -173,6 +175,7 @@ async function buildPrompt(
   const fileBlocks: string[] = [];
   for (const file of files) {
     const editable = checkRepairPath(file).ok;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths come from git ls-files over the fixed CONTEXT_PATHS: tracked repository files only
     const content = await readFile(file, "utf8");
     fileBlocks.push(
       `<file path="${file}" editable="${editable}">\n${content}\n</file>`,
@@ -302,11 +305,13 @@ async function validateEdits(edits: readonly RepairEdit[]): Promise<string[]> {
       problems.push(`${where}: not an existing tracked file`);
       continue;
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- edit.path is model output, but checkRepairPath (policy.ts) and the tracked-file check above have already accepted it; lstat then rejects symlinks and non-files
     const stats = await lstat(edit.path);
     if (!stats.isFile() || stats.isSymbolicLink()) {
       problems.push(`${where}: not a regular file`);
       continue;
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- edit.path already passed checkRepairPath, the tracked-file check, and the regular-file (non-symlink) check above
     const original = await readFile(edit.path, "utf8");
     const contentCheck = checkRepairContent(original, edit.content);
     if (!contentCheck.ok) {
@@ -324,6 +329,7 @@ async function setOutputs(outputs: Record<string, string>): Promise<void> {
     return;
   }
   const lines = Object.entries(outputs).map(([k, v]) => `${k}=${v}\n`);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- GITHUB_OUTPUT is a file path provided by the Actions runner
   await appendFile(file, lines.join(""));
 }
 
@@ -343,8 +349,10 @@ async function main(): Promise<void> {
     );
   }
 
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- OUT_DIR is set by the workflow to a directory under RUNNER_TEMP
   await mkdir(outDir, { recursive: true });
   const prompt = await buildPrompt(testLog, baseSha, headSha);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- OUT_DIR is set by the workflow (RUNNER_TEMP); the file name is a literal
   await writeFile(path.join(outDir, "prompt.md"), prompt);
   console.log(
     `Prompt: ${prompt.length} characters; model ${model}, effort ${effort}`,
@@ -352,6 +360,7 @@ async function main(): Promise<void> {
 
   const result: ModelResult = dryRun
     ? {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- AUTO_HEAL_DRY_RUN_RESPONSE is a local-simulation path set by the developer; the workflow never sets it
         answer: parseAnswer(await readFile(dryRunFile, "utf8")),
         inputTokens: 0,
         outputTokens: 0,
@@ -380,6 +389,7 @@ async function main(): Promise<void> {
       record.rejections = problems;
     } else {
       for (const edit of answer.edits) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- only reached when validateEdits accepted every edit: path allowed by policy.ts, tracked, a regular file (not a symlink), and content within policy
         await writeFile(edit.path, edit.content);
       }
       record.status = "fixed";
@@ -387,6 +397,7 @@ async function main(): Promise<void> {
     }
   }
 
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- OUT_DIR is set by the workflow (RUNNER_TEMP); the file name is a literal
   await writeFile(
     path.join(outDir, "repair.json"),
     `${JSON.stringify(record, null, 2)}\n`,
@@ -399,12 +410,16 @@ async function main(): Promise<void> {
   console.log(
     `Repair status: ${record.status} (model ${model}${dryRun ? ", dry run" : ""})`,
   );
-  console.log(`Diagnosis: ${record.diagnosis || "(none)"}`);
+  // Model output: printed so the runner cannot read it as a workflow
+  // command (CH-17).
+  logUntrusted("Diagnosis", record.diagnosis || "(none)");
   if (record.status === "fixed") {
     console.log(`Edited: ${record.files.join(", ")}`);
   } else if (record.status === "rejected") {
     for (const problem of record.rejections) {
-      console.log(`::error title=Auto-heal edit rejected::${problem}`);
+      console.log(
+        `::error title=Auto-heal edit rejected::${escapeCommandData(problem)}`,
+      );
     }
     process.exitCode = 1;
   } else {

@@ -3,13 +3,21 @@
  * Route definitions/mappings only.
  */
 import { Router } from "express";
+import type { RequestHandler } from "express";
 
 import { healthRouter } from "./health.routes.js";
-import { reservationRouter } from "./reservation.routes.js";
+import { createReservationRouter } from "./reservation.routes.js";
 
-const apiRouter: Router = Router();
+export interface ApiRouterDependencies {
+  /** Per-user limiter for reservation creates and cancels. */
+  reservationWriteLimiter: RequestHandler;
+}
 
-apiRouter.use(healthRouter);
-apiRouter.use(reservationRouter);
-
-export { apiRouter };
+export function createApiRouter({
+  reservationWriteLimiter,
+}: ApiRouterDependencies): Router {
+  const apiRouter: Router = Router();
+  apiRouter.use(healthRouter);
+  apiRouter.use(createReservationRouter(reservationWriteLimiter));
+  return apiRouter;
+}

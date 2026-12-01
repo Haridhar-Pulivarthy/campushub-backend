@@ -3,15 +3,102 @@ openapi: 3.0.3
 info:
   title: CampusHub Reservation API
   version: 1.0.0
-  description: API specification for managing campus resources and time-slotted reservations.
+  description: >-
+    API specification for managing campus resources and time-slotted
+    reservations. Reservation endpoints require a bearer JWT (HS256, issuer
+    campushub-auth, audience campushub-api, role student, at most 12 hours
+    old). The API only verifies tokens; it has no login or token-issuance
+    endpoint (development tokens come from `npm run token:dev`). The owner of
+    a reservation is always the token subject.
+
+
+    Error precedence on protected routes: 429 RATE_LIMITED (per client IP,
+    checked first), then body parsing errors (413 PAYLOAD_TOO_LARGE, 415
+    UNSUPPORTED_ENCODING for compressed or non-UTF-8 bodies, 400 INVALID_BODY
+    for unparseable JSON), then 401 UNAUTHENTICATED, then 429 RATE_LIMITED
+    for reservation writes (per user), then 400 for an unsafe input shape
+    (INVALID_BODY / INVALID_QUERY) or a malformed path parameter, then 404
+    for an unknown reservation, then 403 FORBIDDEN, then 400 for invalid
+    fields or reservation policy, then 409 for a conflict.
+
+
+    Rate limits (defaults, configurable on the server): 300 requests per
+    minute per client IP across the API, and 30 reservation creates or
+    cancels per minute per user. Limited responses carry RateLimit,
+    RateLimit-Policy (IETF draft-8), and Retry-After headers. Request bodies
+    must be uncompressed UTF-8 JSON of at most 100 kB.
 
 servers:
   - url: http://localhost:3000/api/v1
     description: Local Development Server
 
+# Public by default; each reservation operation declares bearerAuth.
 security: []
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        HS256-signed JWT with claims sub (1-64 letters, digits, ".", "_", "-"),
+        role ("student"), iss "campushub-auth", aud "campushub-api", iat, and
+        exp. Missing, malformed, expired, or otherwise invalid tokens get 401
+        with a WWW-Authenticate Bearer challenge.
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid credentials (code UNAUTHENTICATED)
+      headers:
+        WWW-Authenticate:
+          description: Always 'Bearer realm="campushub"'
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated, but the resource belongs to another user (code FORBIDDEN)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate limit exceeded (code RATE_LIMITED)
+      headers:
+        Retry-After:
+          description: Seconds until the current rate-limit window resets
+          schema:
+            type: integer
+        RateLimit:
+          description: Remaining quota and reset time (IETF draft-8)
+          schema:
+            type: string
+        RateLimit-Policy:
+          description: Quota and window of each applied limit (IETF draft-8)
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Request body larger than 100 kB (code PAYLOAD_TOO_LARGE)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedEncoding:
+      description: >-
+        Compressed (Content-Encoding gzip, deflate, br) or non-UTF-8 request
+        body (code UNSUPPORTED_ENCODING)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
   schemas:
     Resource:
       type: object
@@ -69,33 +156,37 @@ components:
     CreateReservationRequest:
       type: object
       description: >-
-        Body of POST /reservations. The server generates `id`. `status` is
-        optional and defaults to PENDING; clients normally omit it.
+        Body of POST /reservations. Exactly these three fields are accepted;
+        any other field, including userId and status, is rejected with 400
+        INVALID_BODY. The server generates `id`, sets `userId` to the token
+        subject, and always sets `status` to PENDING. Values must be strings;
+        nested objects and arrays are rejected.
+      additionalProperties: false
       required:
         - resourceId
-        - userId
         - startTime
         - endTime
       properties:
         resourceId:
           type: string
+          pattern: '^[0-9a-fA-F]{24}$'
           description: MongoDB ObjectId (24 hex characters) of an existing, available resource.
-        userId:
-          type: string
         startTime:
           type: string
           format: date-time
+          pattern: '^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d\d\d)?)?(Z|[+-]\d\d:\d\d)$'
+          description: >-
+            ISO 8601 date-time with a time zone (Z or ±HH:mm); seconds are
+            optional, and milliseconds are optional but exactly three digits.
+            Must not be in the past, and at most RESERVATION_MAX_ADVANCE_DAYS
+            (default 90) days ahead.
         endTime:
           type: string
           format: date-time
-          description: Must be after startTime.
-        status:
-          type: string
-          enum:
-            - PENDING
-            - CONFIRMED
-            - CANCELLED
-          default: PENDING
+          pattern: '^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d\d\d)?)?(Z|[+-]\d\d:\d\d)$'
+          description: >-
+            Same format as startTime. Must be after startTime and at most
+            RESERVATION_MAX_DURATION_MINUTES (default 480) minutes later.
 
     ErrorResponse:
       type: object
@@ -139,11 +230,18 @@ paths:
                   $ref: '#/components/schemas/Resource'
 
         '400':
-          description: Invalid resource type or isAvailable filter
+          description: >-
+            Invalid resource type or isAvailable filter (INVALID_TYPE,
+            INVALID_IS_AVAILABLE; also for repeated parameters), or a query
+            parameter name that is not a simple identifier, e.g. type[$ne]
+            (INVALID_QUERY)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
         '500':
           description: Internal server error
@@ -154,7 +252,9 @@ paths:
   /reservations:
     post:
       operationId: createReservation
-      summary: Create a reservation
+      summary: Create a PENDING reservation owned by the caller
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -172,12 +272,26 @@ paths:
 
         '400':
           description: >-
-            Invalid reservation request (missing or malformed fields, startTime
-            not before endTime, unknown or unavailable resource, invalid status)
+            Invalid reservation request. INVALID_BODY: not a JSON object, an
+            unsafe field name, a non-primitive value, a field other than
+            resourceId/startTime/endTime, or a missing field.
+            INVALID_RESERVATION: malformed resourceId or date-time, startTime
+            not before endTime, longer than the maximum duration, start in the
+            past or beyond the scheduling horizon, or an unknown or
+            unavailable resource.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+        '415':
+          $ref: '#/components/responses/UnsupportedEncoding'
 
         '409':
           description: Resource already reserved for requested time
@@ -185,6 +299,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
         '500':
           description: Internal server error
@@ -195,8 +312,13 @@ paths:
   /reservations/{id}/cancel:
     patch:
       operationId: cancelReservation
-      summary: Cancel a reservation
-      description: Idempotent; cancelling an already-cancelled reservation returns its current state.
+      summary: Cancel one of the caller's reservations
+      description: >-
+        Idempotent; cancelling an already-cancelled reservation returns its
+        current state. Only the reservation's owner may cancel it; knowing the
+        id is not enough.
+      security:
+        - bearerAuth: []
       parameters:
         - name: id
           in: path
@@ -219,12 +341,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
         '404':
           description: Reservation not found
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
         '500':
           description: Internal server error
@@ -235,13 +366,17 @@ paths:
   /reservations/user/{userId}:
     get:
       operationId: getUserReservations
-      summary: Get active reservations for a user
+      summary: Get the caller's active reservations
+      description: The userId path parameter must equal the token subject.
+      security:
+        - bearerAuth: []
       parameters:
         - name: userId
           in: path
           required: true
           schema:
             type: string
+            pattern: '^[A-Za-z0-9._-]{1,64}$'
 
       responses:
         '200':
@@ -254,11 +389,20 @@ paths:
                   $ref: '#/components/schemas/Reservation'
 
         '400':
-          description: Invalid user ID
+          description: Invalid user ID (blank, or not 1-64 letters, digits, ".", "_", "-")
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
         '500':
           description: Internal server error

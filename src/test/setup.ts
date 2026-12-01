@@ -5,6 +5,7 @@
  * connection to it. Collections are emptied after every test. Nothing here
  * reads MONGODB_URI or .env, so tests cannot reach a development database.
  */
+import { randomBytes } from "node:crypto";
 import * as os from "node:os";
 
 import { MongoMemoryServer } from "mongodb-memory-server";
@@ -12,6 +13,16 @@ import mongoose from "mongoose";
 
 /** Generous because the first run downloads the MongoDB binary. */
 const STARTUP_TIMEOUT_MS = 300_000;
+
+// A fresh random JWT signing secret for every test file: tests mint their
+// own tokens (src/test/auth.ts) and never use a shared or committed secret.
+process.env["JWT_SECRET"] = randomBytes(48).toString("base64url");
+// Reservation and rate limits use the documented defaults unless a test
+// passes explicit values (see src/test/app.ts).
+delete process.env["RESERVATION_MAX_DURATION_MINUTES"];
+delete process.env["RESERVATION_MAX_ADVANCE_DAYS"];
+delete process.env["RATE_LIMIT_API_PER_MINUTE"];
+delete process.env["RATE_LIMIT_RESERVATION_WRITES_PER_MINUTE"];
 
 let mongoServer: MongoMemoryServer | undefined;
 

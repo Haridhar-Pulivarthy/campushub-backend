@@ -6,7 +6,11 @@
  * Vite dev server proxies to the backend. Every response body is read as
  * `unknown` and checked against the contract before it is returned; any
  * failure is thrown as an `ApiError` so callers can branch on `status`
- * (e.g. 409 for a booking conflict).
+ * (e.g. 401 for a rejected token, 403 for another user's data, 409 for a
+ * booking conflict).
+ *
+ * Reservation endpoints require a bearer token, passed in by the caller from
+ * the in-memory session (hooks/useDevSession.ts); it is never stored here.
  */
 import type {
   CreateReservationRequest,
@@ -45,6 +49,16 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+/** True when the server rejected the credentials (missing, invalid, expired). */
+export function isUnauthorizedError(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.status === 401;
+}
+
+/** True when the caller is authenticated but not allowed (another user's data). */
+export function isForbiddenError(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.status === 403;
 }
 
 /** True when a booking failed because the time slot is already reserved. */
@@ -170,7 +184,12 @@ async function request<T>(
   return body;
 }
 
-/** GET /resources — all resources, or only those of the given type. */
+/** Authorization header for a protected request. */
+function bearer(accessToken: string): Record<string, string> {
+  return { Authorization: `Bearer ${accessToken}` };
+}
+
+/** GET /resources — all resources, or only those of the given type (public). */
 export async function fetchResources(type?: ResourceType): Promise<Resource[]> {
   const query =
     type === undefined ? "" : `?${new URLSearchParams({ type }).toString()}`;
@@ -178,30 +197,35 @@ export async function fetchResources(type?: ResourceType): Promise<Resource[]> {
 }
 
 /**
- * POST /reservations — create a reservation.
+ * POST /reservations — create a PENDING reservation for the signed-in user.
  * A 409 ApiError (see isConflictError) means the slot is already booked.
  */
 export async function createReservation(
   payload: CreateReservationRequest,
+  accessToken: string,
 ): Promise<Reservation> {
   return request(
     "/reservations",
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...bearer(accessToken) },
       body: JSON.stringify(payload),
     },
     isReservation,
   );
 }
 
-/** GET /reservations/user/{userId} — the user's non-cancelled reservations. */
+/**
+ * GET /reservations/user/{userId} — the signed-in user's non-cancelled
+ * reservations (the server answers 403 for anyone else's id).
+ */
 export async function fetchUserReservations(
   userId: string,
+  accessToken: string,
 ): Promise<Reservation[]> {
   return request(
     `/reservations/user/${encodeURIComponent(userId)}`,
-    { method: "GET" },
+    { method: "GET", headers: bearer(accessToken) },
     isReservationArray,
   );
 }
@@ -212,10 +236,11 @@ export async function fetchUserReservations(
  */
 export async function cancelReservation(
   reservationId: string,
+  accessToken: string,
 ): Promise<Reservation> {
   return request(
     `/reservations/${encodeURIComponent(reservationId)}/cancel`,
-    { method: "PATCH" },
+    { method: "PATCH", headers: bearer(accessToken) },
     isReservation,
   );
 }

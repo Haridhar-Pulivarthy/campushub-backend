@@ -26,6 +26,8 @@ jobs:
     env:
       # mongodb-memory-server downloads a mongod binary on first use; pin the
       # location so it can be cached between runs. No MongoDB service is needed.
+      # Jest needs no JWT_SECRET: src/test/setup.ts generates a random one per
+      # test file.
       MONGOMS_DOWNLOAD_DIR: ${{ github.workspace }}/.cache/mongodb-binaries
     steps:
       - uses: actions/checkout@v5
@@ -91,10 +93,55 @@ jobs:
       - name: Lint
         run: npm run lint
 
-  # One AI repair attempt when Jest fails on a same-repository PR. Read-only:
-  # it proposes and verifies a patch; auto-heal-publish pushes it.
+  # Lab 10: dependency audits (fail on high or critical; the documented,
+  # deferred moderate dev-only advisories do not fail the build) and the
+  # backend static security scan (fails on any warning). Independent of the
+  # backend job: a failure here never triggers auto-heal.
+  security:
+    name: Security scans (npm audit + eslint-plugin-security)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+
+      # Lifecycle scripts are not needed to audit or lint.
+      - name: Install backend dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Backend dependency audit (high or critical fails)
+        run: npm run audit:ci
+
+      - name: Backend static security scan (zero warnings)
+        run: npm run lint:security
+
+      - name: Install client dependencies
+        working-directory: client
+        run: npm ci --ignore-scripts
+
+      - name: Client dependency audit (high or critical fails)
+        working-directory: client
+        run: npm run audit:ci
+
+  # Auto-heal (Labs 8 and 10) runs as four jobs so that the one holding the
+  # Anthropic API key never executes code from the pull request (CH-15):
+  #   auto-heal          reproduce the Jest failure on the PR head (PR code, no secrets)
+  #   auto-heal-repair   one AI request; runs only base-branch tools (secret)
+  #   auto-heal-verify   apply the exact patch, lint/typecheck/security lint/Jest (no secrets)
+  #   auto-heal-publish  push the verified patch and open a PR (write token, no project code)
+  # Only artifacts pass between jobs; the patch's SHA-256 travels as a job
+  # output and is checked before verification and before publishing.
   auto-heal:
-    name: Auto-heal (repair + verify)
+    name: Auto-heal (reproduce failure)
     needs: backend
     # failure() lets this run after the backend job fails; test_outcome then
     # limits it to Jest failures.
@@ -105,58 +152,29 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
       && !startsWith(github.head_ref, 'fix/auto-heal-') }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
-      has_patch: ${{ steps.package.outputs.has_patch }}
+      reproduced: ${{ steps.reproduce.outputs.reproduced }}
     env:
       MONGOMS_DOWNLOAD_DIR: ${{ github.workspace }}/.cache/mongodb-binaries
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
-      # The runner context is not available in job-level env.
-      - name: Set work directory
-        run: echo "HEAL_DIR=$RUNNER_TEMP/auto-heal" >> "$GITHUB_ENV"
-
       - name: Check out the failing PR head commit
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
           persist-credentials: false
-
-      # The repair scripts come from the base branch, so a PR cannot change
-      # the code that holds the API key or enforces the edit policy.
-      - name: Check out repair tools from the base branch
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .heal-tools
-          sparse-checkout: scripts/auto-heal
-          persist-credentials: false
-
-      # Also hides the mongod binary that mongodb-memory-server downloads into
-      # MONGOMS_DOWNLOAD_DIR, so the scope check only sees repository files.
-      - name: Hide repair tools and caches from git status
-        run: printf '%s\n' ".heal-tools/" ".cache/" >> .git/info/exclude
 
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            .heal-tools/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
-
-      # The tools resolve @anthropic-ai/sdk from .heal-tools/node_modules,
-      # installed from the base branch's lockfile, not the PR's.
-      - name: Install repair tool dependencies (base lockfile)
-        working-directory: .heal-tools
-        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Cache MongoDB binary
         uses: actions/cache@v4
@@ -171,107 +189,231 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          mkdir -p "$HEAL_DIR"
-          if npm test -- --ci 2>&1 | tee "$HEAL_DIR/head-test-results.log"; then
+          mkdir -p "$RUNNER_TEMP/auto-heal"
+          if npm test -- --ci 2>&1 | tee "$RUNNER_TEMP/auto-heal/head-test-results.log"; then
             echo "reproduced=false" >> "$GITHUB_OUTPUT"
             echo "::warning title=Auto-heal skipped::Jest passes on $HEAD_SHA; the failure comes from merging with the base branch."
           else
             echo "reproduced=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Upload head-commit Jest log
+        if: steps.reproduce.outputs.reproduced == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: auto-heal-head-log
+          path: ${{ runner.temp }}/auto-heal/head-test-results.log
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Holds ANTHROPIC_API_KEY. Runs on a fresh runner and executes nothing from
+  # the PR: no npm ci, npm scripts, or tests in the PR tree, so PR code cannot
+  # plant environment variables (GITHUB_ENV/GITHUB_PATH, NODE_OPTIONS) or
+  # binaries that the secret-bearing step would load. The PR tree (pr/) and
+  # the base-branch tools (tools/) are checked out side by side, so the PR
+  # cannot place files inside the tools directory.
+  auto-heal-repair:
+    name: Auto-heal (AI repair, no project code)
+    needs: auto-heal
+    if: ${{ needs.auto-heal.outputs.reproduced == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      applied: ${{ steps.repair.outputs.applied }}
+      patch_sha256: ${{ steps.package.outputs.patch_sha256 }}
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: Check out the failing PR head commit (data only)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The repair scripts come from the base branch, so a PR cannot change
+      # the code that holds the API key or enforces the edit policy.
+      - name: Check out repair tools from the base branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: tools
+          sparse-checkout: scripts/auto-heal
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/package-lock.json
+
+      # Only the base branch's lockfile, without install scripts.
+      - name: Install repair tool dependencies (base lockfile)
+        working-directory: tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Download head-commit Jest log
+        uses: actions/download-artifact@v8
+        with:
+          name: auto-heal-head-log
+          path: ${{ runner.temp }}/auto-heal
+
       - name: Request one repair from Claude
         id: repair
-        if: steps.reproduce.outputs.reproduced == 'true'
+        working-directory: pr
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_MODEL: ${{ vars.AUTO_HEAL_MODEL || 'claude-opus-5-5' }}
           AUTO_HEAL_EFFORT: ${{ vars.AUTO_HEAL_EFFORT || 'high' }}
-          TEST_LOG: ${{ env.HEAL_DIR }}/head-test-results.log
-          OUT_DIR: ${{ env.HEAL_DIR }}/out
-        run: node .heal-tools/scripts/auto-heal/repair.ts
+          TEST_LOG: ${{ runner.temp }}/auto-heal/head-test-results.log
+          OUT_DIR: ${{ runner.temp }}/auto-heal/out
+        run: node ../tools/scripts/auto-heal/repair.ts
 
-      # Verification runs the patched code without the API key or any token.
+      # Package the patch here, before any code runs, so verification and
+      # publishing use exactly these bytes.
+      - name: Check scope and package the patch
+        id: package
+        if: steps.repair.outputs.applied == 'true'
+        working-directory: pr
+        shell: bash
+        env:
+          OUT_DIR: ${{ runner.temp }}/auto-heal/out
+        run: |
+          node ../tools/scripts/auto-heal/check-changes.ts --require-changes
+          git diff --binary -- src > "$OUT_DIR/auto-heal.patch"
+          echo "patch_sha256=$(sha256sum "$OUT_DIR/auto-heal.patch" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload repair output (patch, repair.json, prompt)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: auto-heal-repair
+          path: ${{ runner.temp }}/auto-heal/out
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  # Runs the patched PR code without any secret and with a read-only token.
+  auto-heal-verify:
+    name: Auto-heal (verify patch, no secrets)
+    needs: auto-heal-repair
+    if: ${{ needs.auto-heal-repair.outputs.applied == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      lint: ${{ steps.verify_lint.outcome }}
+      typecheck: ${{ steps.verify_typecheck.outcome }}
+      security_lint: ${{ steps.verify_security_lint.outcome }}
+      test: ${{ steps.verify_test.outcome }}
+    env:
+      MONGOMS_DOWNLOAD_DIR: ${{ github.workspace }}/.cache/mongodb-binaries
+      PATCH_SHA256: ${{ needs.auto-heal-repair.outputs.patch_sha256 }}
+    steps:
+      - name: Check out the failing PR head commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Check out repair tools from the base branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .heal-tools
+          sparse-checkout: scripts/auto-heal
+          persist-credentials: false
+
+      # Also hides the mongod binary that mongodb-memory-server downloads into
+      # MONGOMS_DOWNLOAD_DIR, so the scope check only sees repository files.
+      - name: Hide repair tools and caches from git status
+        run: printf '%s\n' ".heal-tools/" ".cache/" >> .git/info/exclude
+
+      # Node 24 runs the TypeScript tools directly (type stripping).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Download repair output
+        uses: actions/download-artifact@v8
+        with:
+          name: auto-heal-repair
+          path: ${{ runner.temp }}/auto-heal/out
+
+      # Before any project code runs: the exact patch from the repair job,
+      # applied and checked against the base-branch policy.
+      - name: Verify, apply, and scope-check the patch
+        shell: bash
+        run: |
+          echo "$PATCH_SHA256  $RUNNER_TEMP/auto-heal/out/auto-heal.patch" | sha256sum --check --strict
+          git apply --index "$RUNNER_TEMP/auto-heal/out/auto-heal.patch"
+          node .heal-tools/scripts/auto-heal/check-changes.ts --require-changes
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cache MongoDB binary
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.MONGOMS_DOWNLOAD_DIR }}
+          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
       - name: Verify - lint
         id: verify_lint
-        if: steps.repair.outputs.applied == 'true'
         continue-on-error: true
         run: npm run lint
 
       - name: Verify - typecheck
         id: verify_typecheck
-        if: steps.repair.outputs.applied == 'true'
         continue-on-error: true
         run: npm run typecheck
 
+      - name: Verify - security lint
+        id: verify_security_lint
+        continue-on-error: true
+        run: npm run lint:security
+
       - name: Verify - full Jest suite
         id: verify_test
-        if: steps.repair.outputs.applied == 'true'
         continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
-          npm test -- --ci 2>&1 | tee "$HEAL_DIR/out/verify-test-results.log"
+          mkdir -p "$RUNNER_TEMP/auto-heal/verify"
+          npm test -- --ci 2>&1 | tee "$RUNNER_TEMP/auto-heal/verify/verify-test-results.log"
 
-      - name: Verify - only allowed source changed
-        id: verify_scope
-        if: steps.repair.outputs.applied == 'true'
-        run: node .heal-tools/scripts/auto-heal/check-changes.ts --require-changes
-
-      - name: Package verified patch
-        id: package
-        if: steps.repair.outputs.applied == 'true'
-        shell: bash
-        env:
-          OUT_DIR: ${{ env.HEAL_DIR }}/out
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_HEAD_REF: ${{ github.head_ref }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          LINT_RESULT: ${{ steps.verify_lint.outcome }}
-          TYPECHECK_RESULT: ${{ steps.verify_typecheck.outcome }}
-          TEST_RESULT: ${{ steps.verify_test.outcome }}
-          VERIFY_LOG: ${{ env.HEAL_DIR }}/out/verify-test-results.log
-        run: |
-          node .heal-tools/scripts/auto-heal/pr-body.ts
-          if [ "$LINT_RESULT" != success ] || [ "$TYPECHECK_RESULT" != success ] || [ "$TEST_RESULT" != success ]; then
-            echo "::error title=Auto-heal verification failed::lint=$LINT_RESULT typecheck=$TYPECHECK_RESULT jest=$TEST_RESULT; no PR will be opened."
-            echo "has_patch=false" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          git diff --binary -- src > "$OUT_DIR/auto-heal.patch"
-          echo "has_patch=true" >> "$GITHUB_OUTPUT"
-
-      - name: Upload verified patch
-        if: steps.package.outputs.has_patch == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: auto-heal-patch
-          path: |
-            ${{ env.HEAL_DIR }}/out/auto-heal.patch
-            ${{ env.HEAL_DIR }}/out/pr-title.txt
-            ${{ env.HEAL_DIR }}/out/pr-body.md
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-
-      - name: Upload repair diagnostics
+      - name: Upload verification log
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: auto-heal-diagnostics
-          path: ${{ env.HEAL_DIR }}
+          name: auto-heal-verify-log
+          path: ${{ runner.temp }}/auto-heal/verify/verify-test-results.log
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
 
-  # The only job with write access. It runs no project code: it applies the
-  # verified patch, re-checks its scope, pushes fix/auto-heal-<run_id>, and
-  # opens (or updates) a PR into the original PR's branch.
+  # The only job with write access. It runs no project code: it re-checks
+  # the patch hash and scope, writes the PR text with base-branch tools,
+  # pushes fix/auto-heal-<run_id>, and opens (or updates) a PR into the
+  # original PR's branch.
   auto-heal-publish:
     name: Auto-heal (open repair PR)
-    needs: auto-heal
-    if: ${{ !cancelled() && needs.auto-heal.result == 'success' && needs.auto-heal.outputs.has_patch == 'true' }}
+    needs: [auto-heal-repair, auto-heal-verify]
+    if: >-
+      ${{ !cancelled()
+      && needs.auto-heal-verify.result == 'success'
+      && needs.auto-heal-verify.outputs.lint == 'success'
+      && needs.auto-heal-verify.outputs.typecheck == 'success'
+      && needs.auto-heal-verify.outputs.security_lint == 'success'
+      && needs.auto-heal-verify.outputs.test == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -282,6 +424,7 @@ jobs:
       PR_HEAD_REF: ${{ github.head_ref }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       REPAIR_BRANCH: fix/auto-heal-${{ github.run_id }}
+      PATCH_SHA256: ${{ needs.auto-heal-repair.outputs.patch_sha256 }}
     steps:
       - name: Set work directory
         run: echo "PATCH_DIR=$RUNNER_TEMP/auto-heal-patch" >> "$GITHUB_ENV"
@@ -319,16 +462,37 @@ jobs:
         with:
           node-version: 24
 
-      - name: Download verified patch
+      - name: Download repair output
         uses: actions/download-artifact@v8
         with:
-          name: auto-heal-patch
+          name: auto-heal-repair
           path: ${{ env.PATCH_DIR }}
 
-      - name: Apply patch and re-check scope
+      - name: Download verification log
+        uses: actions/download-artifact@v8
+        with:
+          name: auto-heal-verify-log
+          path: ${{ env.PATCH_DIR }}/verify
+
+      - name: Verify, apply, and re-check the patch
+        shell: bash
         run: |
+          echo "$PATCH_SHA256  $PATCH_DIR/auto-heal.patch" | sha256sum --check --strict
           git apply --index "$PATCH_DIR/auto-heal.patch"
           node .heal-tools/scripts/auto-heal/check-changes.ts --require-changes
+
+      - name: Write PR title and body
+        env:
+          OUT_DIR: ${{ env.PATCH_DIR }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          LINT_RESULT: ${{ needs.auto-heal-verify.outputs.lint }}
+          TYPECHECK_RESULT: ${{ needs.auto-heal-verify.outputs.typecheck }}
+          SECURITY_LINT_RESULT: ${{ needs.auto-heal-verify.outputs.security_lint }}
+          TEST_RESULT: ${{ needs.auto-heal-verify.outputs.test }}
+          VERIFY_LOG: ${{ env.PATCH_DIR }}/verify/verify-test-results.log
+        run: node .heal-tools/scripts/auto-heal/pr-body.ts
 
       # Reruns of this run reuse the branch: the new commit's parent is the
       # existing branch tip, so the push is a fast-forward (never forced).
@@ -350,7 +514,7 @@ jobs:
               exit 0
             fi
           fi
-          commit=$({ head -n 1 "$PATCH_DIR/pr-title.txt"; echo; echo "Verified by lint, typecheck, and Jest in ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; } | git commit-tree "$tree" -p "$parent")
+          commit=$({ head -n 1 "$PATCH_DIR/pr-title.txt"; echo; echo "Verified by lint, typecheck, security lint, and Jest in ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; } | git commit-tree "$tree" -p "$parent")
           git push origin "$commit:refs/heads/$REPAIR_BRANCH"
 
       - name: Open or update repair PR
