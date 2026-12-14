@@ -8,6 +8,7 @@
  *     authorization, sanitization, rate limiting, headers, body parsing,
  *     error handling), src/routes/ (which middleware guards which route),
  *     src/app.ts (middleware order), src/server.ts (startup config checks),
+ *     src/seed.ts (writes to a real database from the command line),
  *     src/config/ (JWT and policy settings), and src/services/resourceLock.ts
  *     (the booking mutex);
  *   - every file outside src/ (configuration, dependencies, workflows, docs,
@@ -41,6 +42,7 @@ const PROTECTED_DIRECTORIES: ReadonlySet<string> = new Set([
 const PROTECTED_FILES: ReadonlySet<string> = new Set([
   "src/app.ts",
   "src/server.ts",
+  "src/seed.ts",
   "src/services/resourcelock.ts",
 ]);
 
@@ -99,7 +101,7 @@ export function checkRepairPath(filePath: string): PolicyResult {
     PROTECTED_FILES.has(lower)
   ) {
     return reject(
-      "security controls and runtime configuration (src/middleware/, src/routes/, src/config/, src/app.ts, src/server.ts, src/services/resourceLock.ts) may not change",
+      "security controls and runtime configuration (src/middleware/, src/routes/, src/config/, src/app.ts, src/server.ts, src/seed.ts, src/services/resourceLock.ts) may not change",
     );
   }
   return OK;

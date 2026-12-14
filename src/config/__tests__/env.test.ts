@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import path from "node:path";
 
 import { InvalidJwtSecretError } from "../auth.js";
 import {
@@ -6,9 +7,11 @@ import {
   DEFAULT_RESERVATION_POLICY,
   InvalidEnvError,
   MissingEnvError,
+  getFrontendDirectory,
   getJwtSecret,
   getRateLimitConfig,
   getReservationPolicy,
+  getTrustedProxyHops,
 } from "../env.js";
 
 describe("environment configuration", (): void => {
@@ -125,5 +128,32 @@ describe("environment configuration", (): void => {
       process.env["RATE_LIMIT_API_PER_MINUTE"] = "0";
       expect(() => getRateLimitConfig()).toThrow(InvalidEnvError);
     });
+  });
+
+  describe("production hosting", (): void => {
+    it("trusts no proxy and serves no frontend by default", (): void => {
+      delete process.env["TRUST_PROXY_HOPS"];
+      delete process.env["FRONTEND_DIR"];
+
+      expect(getTrustedProxyHops()).toBe(0);
+      expect(getFrontendDirectory()).toBeUndefined();
+    });
+
+    it("accepts an exact hop count and resolves the frontend directory", (): void => {
+      process.env["TRUST_PROXY_HOPS"] = "2";
+      process.env["FRONTEND_DIR"] = "client/dist";
+
+      expect(getTrustedProxyHops()).toBe(2);
+      expect(getFrontendDirectory()).toBe(path.resolve("client/dist"));
+    });
+
+    it.each(["true", "-1", "1.5", "99"])(
+      "rejects TRUST_PROXY_HOPS=%s",
+      (value: string): void => {
+        process.env["TRUST_PROXY_HOPS"] = value;
+
+        expect(() => getTrustedProxyHops()).toThrow(InvalidEnvError);
+      },
+    );
   });
 });

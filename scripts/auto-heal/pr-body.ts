@@ -99,7 +99,7 @@ Run in the auto-heal-verify job (no secrets) on the failing commit plus this exa
 | Lint | \`npm run lint\` | ${badge(lint)} |
 | Typecheck | \`npm run typecheck\` | ${badge(typecheck)} |
 | Security lint | \`npm run lint:security\` | ${badge(securityLint)} |
-| Jest | \`npm test -- --ci\` | ${badge(test)} — ${await jestSummary(env("VERIFY_LOG"))} |
+| Jest | \`npm run test:unit -- --ci\` | ${badge(test)} — ${await jestSummary(env("VERIFY_LOG"))} |
 
 PRs opened with \`GITHUB_TOKEN\` do not trigger new workflow runs, so CI may not run on this PR by itself.
 

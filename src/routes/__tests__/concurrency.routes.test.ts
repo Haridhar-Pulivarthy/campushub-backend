@@ -19,6 +19,12 @@ import { futureSlot } from "../../test/times.js";
 const RESERVATIONS_PATH = "/api/v1/reservations";
 const CONCURRENT_REQUESTS = 10;
 const ROUNDS = 25;
+/**
+ * Time budget for the 250-request test only. It takes 3-5 s here, so Jest's
+ * default 5 s made it fail on a busy machine (and the leftover requests then
+ * failed the tests after it). Every assertion still applies to every round.
+ */
+const STRESS_TEST_TIMEOUT_MS = 60_000;
 
 async function seedResource(name: string): Promise<string> {
   const resource = await ResourceModel.create({
@@ -59,43 +65,47 @@ describe("concurrent reservation creation (CH-06)", (): void => {
       .send({ resourceId, ...slot });
   }
 
-  it(`gives exactly one of ${CONCURRENT_REQUESTS} simultaneous requests for a slot the booking (${ROUNDS} rounds)`, async (): Promise<void> => {
-    const resourceId = await seedResource("Contested Room");
+  it(
+    `gives exactly one of ${CONCURRENT_REQUESTS} simultaneous requests for a slot the booking (${ROUNDS} rounds)`,
+    async (): Promise<void> => {
+      const resourceId = await seedResource("Contested Room");
 
-    for (let round = 0; round < ROUNDS; round += 1) {
-      // A different day per round, so rounds never overlap each other.
-      const slot = futureSlot(2 + round, 10);
-      const responses = await Promise.all(
-        tokens.map((token: string, i: number): Promise<Response> =>
-          // Half the requests use upper-case hex: same resource, same lock.
-          book(
-            token,
-            i % 2 === 0 ? resourceId : resourceId.toUpperCase(),
-            slot,
+      for (let round = 0; round < ROUNDS; round += 1) {
+        // A different day per round, so rounds never overlap each other.
+        const slot = futureSlot(2 + round, 10);
+        const responses = await Promise.all(
+          tokens.map((token: string, i: number): Promise<Response> =>
+            // Half the requests use upper-case hex: same resource, same lock.
+            book(
+              token,
+              i % 2 === 0 ? resourceId : resourceId.toUpperCase(),
+              slot,
+            ),
           ),
-        ),
-      );
+        );
 
-      expect(statuses(responses)).toEqual([
-        201,
-        ...Array<number>(CONCURRENT_REQUESTS - 1).fill(409),
-      ]);
-      for (const response of responses.filter((r) => r.status === 409)) {
-        expect(response.body).toEqual({
-          code: "RESERVATION_CONFLICT",
-          message: expect.stringContaining("is already reserved"),
-        });
+        expect(statuses(responses)).toEqual([
+          201,
+          ...Array<number>(CONCURRENT_REQUESTS - 1).fill(409),
+        ]);
+        for (const response of responses.filter((r) => r.status === 409)) {
+          expect(response.body).toEqual({
+            code: "RESERVATION_CONFLICT",
+            message: expect.stringContaining("is already reserved"),
+          });
+        }
+        await expect(
+          ReservationModel.countDocuments({
+            startTime: new Date(slot.startTime),
+            status: { $in: ["PENDING", "CONFIRMED"] },
+          }),
+        ).resolves.toBe(1);
       }
-      await expect(
-        ReservationModel.countDocuments({
-          startTime: new Date(slot.startTime),
-          status: { $in: ["PENDING", "CONFIRMED"] },
-        }),
-      ).resolves.toBe(1);
-    }
 
-    await expect(ReservationModel.countDocuments()).resolves.toBe(ROUNDS);
-  });
+      await expect(ReservationModel.countDocuments()).resolves.toBe(ROUNDS);
+    },
+    STRESS_TEST_TIMEOUT_MS,
+  );
 
   it("still accepts simultaneous non-overlapping bookings of one resource", async (): Promise<void> => {
     const resourceId = await seedResource("Busy Room");

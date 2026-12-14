@@ -46,12 +46,34 @@ describe("ci.yml", (): void => {
         "backend",
         "client",
         "security",
+        "full-test",
         "auto-heal",
         "auto-heal-repair",
         "auto-heal-verify",
         "auto-heal-publish",
       ],
     );
+  });
+
+  it("runs the aggregate npm test only in full-test, which auto-heal ignores (Lab 12)", async (): Promise<void> => {
+    const { jobs } = await readJobs();
+    for (const [name, body] of jobs) {
+      assert.equal(
+        /^[^#\n]*\bnpm test\b/m.test(body),
+        name === "full-test",
+        name,
+      );
+      assert.ok(!/needs:[^\n]*full-test/.test(body), name);
+    }
+    const fullTest = job(jobs, "full-test");
+    assert.match(fullTest, /run: npm test\n/);
+    assert.ok(!fullTest.includes("test_outcome"));
+    // Auto-heal's trigger, reproduction, and verification are Jest only.
+    for (const name of ["backend", "auto-heal", "auto-heal-verify"]) {
+      const body = job(jobs, name);
+      assert.match(body, /npm run (?:--if-present )?test:unit -- --ci/, name);
+      assert.ok(!/playwright|test:e2e|test:coverage/.test(body), name);
+    }
   });
 
   it("never uses pull_request_target and defaults to a read-only token", async (): Promise<void> => {
@@ -108,6 +130,7 @@ describe("ci.yml", (): void => {
     const { jobs } = await readJobs();
     for (const name of [
       "security",
+      "full-test",
       "auto-heal",
       "auto-heal-repair",
       "auto-heal-verify",

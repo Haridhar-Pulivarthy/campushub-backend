@@ -1,0 +1,42 @@
+# Local production-like stack (Lab 12): the production image plus MongoDB.
+#   docker compose up --build --detach --wait     -> http://localhost:8080
+# JWT_SECRET comes from the shell or a git-ignored .env (see .env.example).
+# `docker compose down` keeps the data; only `down --volumes` deletes it.
+name: campushub
+
+services:
+  app:
+    build: .
+    image: campushub:local
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/campushub
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (see .env.example)}
+    ports:
+      # This computer only; 8080 leaves 3000 free for `npm start` and E2E.
+      - "127.0.0.1:${APP_PORT:-8080}:3000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  mongo:
+    image: mongo:8
+    # No published port: only the app container can reach it, and it cannot
+    # collide with the development container (campushub-mongo) on 27017.
+    volumes:
+      - mongo-data:/data/db
+    tmpfs:
+      # Unused here (sharding only); avoids a new anonymous volume per start.
+      - /data/configdb
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+      start_interval: 2s
+
+volumes:
+  mongo-data:

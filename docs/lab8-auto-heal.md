@@ -3,15 +3,16 @@
 `.github/workflows/ci.yml` runs these jobs on pushes and pull requests to
 `main` (auto-heal was split into four jobs in Lab 10, CH-15):
 
-| Job                 | Runs when                           | Permissions / secrets                                      | What it does                                                                                                                                 |
-| ------------------- | ----------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backend`           | always                              | read                                                       | `npm ci`, lint, auto-heal script tests, Jest (`--ci`). Saves Jest output as the `jest-results` artifact even when tests fail.                |
-| `client`            | always                              | read                                                       | `npm ci` and lint in `client/`.                                                                                                              |
-| `security`          | always                              | read                                                       | Lab 10: `npm run audit:ci` (root and client; fails on high or critical) and `npm run lint:security`. Never triggers auto-heal.               |
-| `auto-heal`         | Jest failed on a same-repository PR | read; **no secrets**                                       | Re-runs Jest on the PR head commit (PR code) and uploads the log.                                                                            |
-| `auto-heal-repair`  | the failure reproduced              | read; **`ANTHROPIC_API_KEY` on one step**                  | One AI request using only base-branch tools. Runs **no PR code**. Checks the edits and packages the patch; its SHA-256 becomes a job output. |
-| `auto-heal-verify`  | a repair was applied                | read; **no secrets**                                       | Checks the patch hash, applies it, re-checks scope, then lint, typecheck, security lint, and Jest on the patched code.                       |
-| `auto-heal-publish` | every verify check passed           | `contents: write`, `pull-requests: write`; no project code | Re-checks hash and scope, writes the PR text, pushes `fix/auto-heal-<run_id>`, and opens a PR into the original PR's branch.                 |
+| Job                 | Runs when                           | Permissions / secrets                                      | What it does                                                                                                                                       |
+| ------------------- | ----------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend`           | always                              | read                                                       | `npm ci`, lint, auto-heal script tests, Jest (`npm run test:unit -- --ci`). Saves Jest output as the `jest-results` artifact even when tests fail. |
+| `client`            | always                              | read                                                       | `npm ci` and lint in `client/`.                                                                                                                    |
+| `security`          | always                              | read                                                       | Lab 10: `npm run audit:ci` (root and client; fails on high or critical) and `npm run lint:security`. Never triggers auto-heal.                     |
+| `full-test`         | always                              | read                                                       | Lab 12: typecheck, the aggregate `npm test` (script tests, Jest with coverage, Playwright), production image build. Never triggers auto-heal.      |
+| `auto-heal`         | Jest failed on a same-repository PR | read; **no secrets**                                       | Re-runs Jest on the PR head commit (PR code) and uploads the log.                                                                                  |
+| `auto-heal-repair`  | the failure reproduced              | read; **`ANTHROPIC_API_KEY` on one step**                  | One AI request using only base-branch tools. Runs **no PR code**. Checks the edits and packages the patch; its SHA-256 becomes a job output.       |
+| `auto-heal-verify`  | a repair was applied                | read; **no secrets**                                       | Checks the patch hash, applies it, re-checks scope, then lint, typecheck, security lint, and Jest on the patched code.                             |
+| `auto-heal-publish` | every verify check passed           | `contents: write`, `pull-requests: write`; no project code | Re-checks hash and scope, writes the PR text, pushes `fix/auto-heal-<run_id>`, and opens a PR into the original PR's branch.                       |
 
 ## When auto-heal runs
 
@@ -44,7 +45,7 @@ Edits are accepted only for existing, tracked application files under
 - security controls (Lab 10, CH-16): `src/middleware/` (authentication,
   authorization, sanitization, rate limiting, headers, body parsing, errors),
   `src/routes/` (which middleware guards which route), `src/app.ts`,
-  `src/server.ts`, `src/config/`, `src/types/`, and
+  `src/server.ts`, `src/seed.ts`, `src/config/`, `src/types/`, and
   `src/services/resourceLock.ts`
 - `.d.ts` files and every file outside `src/`: configuration, dependencies,
   workflows, docs, and scripts

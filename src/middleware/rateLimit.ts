@@ -7,10 +7,11 @@
  *   keyed by the authenticated user (it runs after `authenticate`), so one
  *   account cannot fill the schedule even from many addresses.
  *
- * Client IP is Express's `req.ip`. The app sets `trust proxy` to false, so an
- * `X-Forwarded-For` header from the client is never used to pick the key.
- * Behind a reverse proxy, set `trust proxy` to the exact proxy hop count
- * instead; otherwise every client shares the proxy's address.
+ * Client IP is Express's `req.ip`. By default the app sets `trust proxy` to
+ * false, so an `X-Forwarded-For` header is never used to pick the key. Behind
+ * a reverse proxy, TRUST_PROXY_HOPS sets the exact proxy hop count; entries
+ * the client adds itself are still ignored. If it is too low, clients share a
+ * proxy's address (and budget).
  *
  * Responses: 429 `RATE_LIMITED` (through errorHandler.ts) with IETF draft-8
  * `RateLimit` / `RateLimit-Policy` headers and `Retry-After`.

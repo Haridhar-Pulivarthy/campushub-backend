@@ -30,7 +30,8 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   forbidOnly: isCI,
-  retries: isCI ? 2 : 0,
+  // Never retried, so a flaky test fails instead of being hidden.
+  retries: 0,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
     baseURL: WEB_ORIGIN,

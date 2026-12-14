@@ -1,8 +1,9 @@
 /**
  * Database connection helper.
  *
- * The only place the application opens its Mongoose connection. Called once
- * from application startup, before the HTTP server begins listening.
+ * The only place the application opens and closes its Mongoose connection.
+ * Opened once from application startup, before the HTTP server begins
+ * listening, and by the seed command (src/seed.ts).
  */
 import mongoose from "mongoose";
 
@@ -20,4 +21,9 @@ export async function connectDatabase(uri: string): Promise<void> {
 
   await mongoose.connect(uri);
   console.log("Connected to MongoDB");
+}
+
+/** Close the Mongoose connection (shutdown and the seed command). */
+export async function disconnectDatabase(): Promise<void> {
+  await mongoose.disconnect();
 }

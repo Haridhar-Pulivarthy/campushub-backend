@@ -6,6 +6,8 @@
  * startup (src/server.ts reads every setting before listening). Reservation
  * policy limits have documented defaults that the environment may override.
  */
+import path from "node:path";
+
 import { encodeJwtSecret } from "./auth.js";
 
 /** Error thrown when a required environment variable is absent or empty. */
@@ -71,16 +73,16 @@ export const DEFAULT_RESERVATION_POLICY: Readonly<ReservationPolicy> = {
 const MAX_DURATION_MINUTES_LIMIT = 7 * 24 * 60;
 const MAX_ADVANCE_DAYS_LIMIT = 365;
 
-/** Read an optional positive integer setting, or return its default. */
-function readPositiveInt(name: string, fallback: number, max: number): number {
-  // eslint-disable-next-line security/detect-object-injection -- callers pass literal RESERVATION_* / RATE_LIMIT_* names; the variable name is a constant chosen by this code, not input; reading process.env by name is not an injection sink
+/** Read an optional integer setting (at least `min`), or return its default. */
+function readInt(name: string, fallback: number, max: number, min = 1): number {
+  // eslint-disable-next-line security/detect-object-injection -- callers pass literal RESERVATION_* / RATE_LIMIT_* / TRUST_PROXY_HOPS names; the variable name is a constant chosen by this code, not input; reading process.env by name is not an injection sink
   const raw = process.env[name];
   if (raw === undefined || raw.trim() === "") {
     return fallback;
   }
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1 || value > max) {
-    throw new InvalidEnvError(name, `must be an integer from 1 to ${max}`);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new InvalidEnvError(name, `must be an integer from ${min} to ${max}`);
   }
   return value;
 }
@@ -91,12 +93,12 @@ function readPositiveInt(name: string, fallback: number, max: number): number {
  */
 export function getReservationPolicy(): ReservationPolicy {
   return {
-    maxDurationMinutes: readPositiveInt(
+    maxDurationMinutes: readInt(
       "RESERVATION_MAX_DURATION_MINUTES",
       DEFAULT_RESERVATION_POLICY.maxDurationMinutes,
       MAX_DURATION_MINUTES_LIMIT,
     ),
-    maxAdvanceDays: readPositiveInt(
+    maxAdvanceDays: readInt(
       "RESERVATION_MAX_ADVANCE_DAYS",
       DEFAULT_RESERVATION_POLICY.maxAdvanceDays,
       MAX_ADVANCE_DAYS_LIMIT,
@@ -137,15 +139,37 @@ const MAX_RESERVATION_WRITES_PER_MINUTE = 10_000;
 export function getRateLimitConfig(): RateLimitConfig {
   return {
     windowMs: DEFAULT_RATE_LIMITS.windowMs,
-    apiRequestsPerWindow: readPositiveInt(
+    apiRequestsPerWindow: readInt(
       "RATE_LIMIT_API_PER_MINUTE",
       DEFAULT_RATE_LIMITS.apiRequestsPerWindow,
       MAX_API_REQUESTS_PER_MINUTE,
     ),
-    reservationWritesPerWindow: readPositiveInt(
+    reservationWritesPerWindow: readInt(
       "RATE_LIMIT_RESERVATION_WRITES_PER_MINUTE",
       DEFAULT_RATE_LIMITS.reservationWritesPerWindow,
       MAX_RESERVATION_WRITES_PER_MINUTE,
     ),
   };
+}
+
+/** More proxies than any supported host uses; catches typos. */
+const MAX_TRUSTED_PROXY_HOPS = 5;
+
+/**
+ * Exact number of reverse proxies in front of the app, from TRUST_PROXY_HOPS
+ * (optional; default 0, which ignores X-Forwarded-For). Too low a value makes
+ * clients share a rate-limit bucket; too high a value lets a client choose its
+ * own address, so never guess high.
+ */
+export function getTrustedProxyHops(): number {
+  return readInt("TRUST_PROXY_HOPS", 0, MAX_TRUSTED_PROXY_HOPS, 0);
+}
+
+/**
+ * Absolute path of the compiled client, from FRONTEND_DIR (optional). Set in
+ * the production image; unset in development, where Vite serves the client.
+ */
+export function getFrontendDirectory(): string | undefined {
+  const raw = process.env["FRONTEND_DIR"];
+  return raw === undefined || raw.trim() === "" ? undefined : path.resolve(raw);
 }

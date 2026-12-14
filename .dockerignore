@@ -1,0 +1,20 @@
+# Allowlist: nothing reaches the build context (or an image layer) unless it
+# is listed here, so a new secret or local file is excluded by default.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src
+!shared
+!client
+
+# Within the allowed directories
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/*.log
+**/__tests__
+**/*.test.ts
+src/test
+client/README.md

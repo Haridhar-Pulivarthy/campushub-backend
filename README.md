@@ -8,7 +8,7 @@ parts of the app:
 | `src/`    | Backend — Express 5 + Mongoose 9 (TypeScript), port 3000; domain errors in `services/errors.ts`, one error handler in `middleware/errorHandler.ts`                        |
 | `client/` | Frontend — React 19 + TypeScript + Vite, port 5173; data and form logic in `src/hooks/` (`useResources`, `useCreateReservation`, `useUserReservations`, `useBookingForm`) |
 | `shared/` | API types used by both backend and client (`api.d.ts`, declarations only)                                                                                                 |
-| `docs/`   | OpenAPI contract (`openapi.yaml`), security audit and scan results, steering, verification, and refactoring records                                                       |
+| `docs/`   | OpenAPI contract (`openapi.yaml`), deployment guide, security audit and scan results, steering, verification, and refactoring records                                     |
 
 Project rules for contributors (and AI assistants) are in `CLAUDE.md`.
 
@@ -31,14 +31,32 @@ cd ..
 docker run -d --name campushub-mongo -p 27017:27017 mongo:8
 ```
 
-A new database has no resources to book. There is no seed script; add a few
-with `mongosh` inside the container if needed:
+A new database has no resources to book. Add the starter set once the
+container is running; rerunning it adds only what is missing and changes
+nothing else:
 
 ```powershell
-docker exec campushub-mongo mongosh campushub --quiet --eval 'db.resources.insertMany([{name:"Study Room 101",type:"ROOM",location:"Library - First Floor",isAvailable:true},{name:"Projector 201",type:"EQUIPMENT",location:"Media Services",isAvailable:true},{name:"Computer Lab A",type:"LAB",location:"Engineering Building",isAvailable:true}])'
+$env:MONGODB_URI = "mongodb://localhost:27017/campushub"
+npm run build; if ($?) { npm run seed }
 ```
 
-## Running locally
+## Running with Docker
+
+The production image (Express serving the compiled client and the API) with
+its own MongoDB, on http://localhost:8080:
+
+```powershell
+$env:JWT_SECRET = node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+docker compose up --build --detach --wait
+docker compose exec app node dist/seed.js
+npm run --silent token:dev -- demo-student      # paste into the sign-in form
+```
+
+Cloud deployment (Render and MongoDB Atlas) is described in
+[`docs/deployment.md`](docs/deployment.md). All settings are listed in
+`.env.example`.
+
+## Running locally for development
 
 Use two terminals.
 
@@ -76,7 +94,8 @@ server proxies every `/api` request to `http://localhost:3000`
 (`client/vite.config.ts`), so the browser only talks to `localhost:5173` and
 the backend needs no CORS configuration. The backend must be running for the
 UI to load data; if it is not, the UI shows a connection error with a Retry
-button.
+button. In production Express serves the compiled client itself, so the page
+and the API also share one origin.
 
 ### Signing in (development)
 
@@ -139,8 +158,11 @@ Automated checks:
 npm run typecheck
 npm run lint
 npm run build
-npm test                 # Jest + Supertest (in-memory MongoDB)
+npm test                 # everything below, in order; stops at a failure
 npm run test:scripts     # auto-heal policy, workflow, and suppression tests
+npm run test:coverage    # Jest + Supertest (in-memory MongoDB) with coverage
+npm run test:e2e         # Playwright (see below)
+npm run test:unit        # Jest alone, without coverage
 
 # Security scans (also run by the CI `security` job)
 npm run lint:security    # eslint-plugin-security, zero warnings allowed
@@ -153,6 +175,11 @@ npm run lint
 npm run build
 npm run audit:ci
 ```
+
+`npm test` needs the Playwright browsers and free ports (next section).
+Coverage is measured over all backend code in `src/` and must stay above 80%.
+The figure covers the backend only; frontend behavior is verified through
+the Playwright tests in three browsers.
 
 `npm audit` at the root still reports 18 moderate advisories in Jest's
 development dependencies; the only fix is a forced Jest downgrade, so they
@@ -236,8 +263,9 @@ refactoring, and verification are recorded in
 
 `npm run lint` at the repository root lints the backend (`eslint.config.js`);
 `client/` is linted separately from `client/`. GitHub Actions
-(`.github/workflows/ci.yml`) runs both lints and the Jest suite on pushes and
-pull requests to `main`. When Jest fails on a same-repository PR, an auto-heal
+(`.github/workflows/ci.yml`) runs both lints, the security scans, the Jest
+suite, the full `npm test`, and a production image build on pushes and pull
+requests to `main`. When the Jest job fails on a same-repository PR, an auto-heal
 job attempts one verified AI repair and opens a PR into that PR's branch; setup
 (the `ANTHROPIC_API_KEY` secret and a repository setting) is in
 [`docs/lab8-auto-heal.md`](docs/lab8-auto-heal.md).

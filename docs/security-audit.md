@@ -984,3 +984,32 @@ are suppressed with written justifications.
   giving a reason (enforced by `scripts/auto-heal/suppressions.test.ts`).
   Only 3 are in application code (`src/config/env.ts` ×2,
   `src/middleware/auth.ts` ×1).
+
+## 10. Lab 12 addendum: public deployment (2026-12-14)
+
+Changes since section 9 that affect the security model:
+
+- **Single-origin production serving.** Express serves the compiled client
+  (`src/middleware/frontend.ts`) with its own CSP: same-origin scripts,
+  styles, images, and fetches only. API responses keep the deny-all CSP, and
+  unknown `/api` paths are always JSON 404s.
+- **Reverse proxy trust (CH-11).** `TRUST_PROXY_HOPS` sets an exact hop count
+  (default 0, unchanged behavior). Entries that a client adds to
+  `X-Forwarded-For` are ignored (`src/middleware/__tests__/frontend.test.ts`).
+- **Container.** Non-root user, allowlisted build context, production
+  dependencies only, and no secrets in the image. Compose adds a read-only
+  file system and drops all capabilities.
+- **Dependencies.** New advisories against `mongodb` 7.5 (critical,
+  development-only, through `mongodb-memory-server` 11) made `audit:ci` fail;
+  resolved by `mongodb-memory-server` 12.0.0. Production was not affected.
+- **Double booking (CH-06).** Two different guarantees:
+  - _Sequential:_ a request that overlaps a stored reservation always gets
+    409, because the overlap check reads the database. This holds for any
+    number of instances.
+  - _Concurrent:_ requests that arrive together are serialized by the
+    in-memory lock, **within one process only**. The race is still open
+    between instances or with other database writers. The deployment
+    therefore runs one instance; a short overlap during a deploy remains
+    possible.
+- **Identity provider.** Still none. Production tokens are signed by the
+  operator with the deployed `JWT_SECRET` (`docs/deployment.md`, step 5).

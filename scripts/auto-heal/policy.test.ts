@@ -49,6 +49,7 @@ describe("checkRepairPath", (): void => {
       "src/routes/index.ts",
       "src/app.ts",
       "src/server.ts",
+      "src/seed.ts",
       "src/services/resourceLock.ts",
     ]) {
       const result = checkRepairPath(p);
