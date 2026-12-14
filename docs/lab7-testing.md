@@ -5,6 +5,20 @@ do not use Docker MongoDB or `MONGODB_URI`. Express construction (`src/app.ts`)
 is now separate from startup (`src/server.ts`), which lets Supertest import
 `createApp()` without connecting to a database or listening on a port.
 
+> **Lab 10 update.** This page records Lab 7. Since then:
+>
+> - Since Lab 12, `npm test` runs every suite (script tests, Jest with coverage,
+>   Playwright). Use `npm run test:unit` for Jest alone and
+>   `npm run test:coverage` instead of `npx jest --coverage`. Both start Jest
+>   under `node --experimental-vm-modules`, which Jest
+>   needs to load the ESM-only `jose` package.
+> - The suite has grown to 159 tests in 9 suites (see
+>   `docs/security-scan-results.md`).
+> - The concurrent double booking described below was fixed by a
+>   per-resource lock (`src/services/resourceLock.ts`). It is covered by
+>   `src/routes/__tests__/concurrency.routes.test.ts` (single backend process
+>   only; see `docs/security-audit.md`, CH-06).
+
 ## Commands
 
 Run from the repository root:

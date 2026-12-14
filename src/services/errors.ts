@@ -11,13 +11,17 @@
 /** Public `code` values of 4xx ErrorResponse bodies. */
 export type ErrorCode =
   | "INVALID_BODY"
+  | "INVALID_QUERY"
   | "INVALID_TYPE"
   | "INVALID_IS_AVAILABLE"
   | "INVALID_RESERVATION"
   | "INVALID_RESERVATION_ID"
   | "INVALID_USER_ID"
   | "RESERVATION_NOT_FOUND"
-  | "RESERVATION_CONFLICT";
+  | "RESERVATION_CONFLICT"
+  | "UNAUTHENTICATED"
+  | "FORBIDDEN"
+  | "RATE_LIMITED";
 
 /** Base class for expected failures that are reported to the client. */
 export abstract class DomainError extends Error {
@@ -37,11 +41,35 @@ export class ValidationError extends DomainError {
   }
 }
 
+/** Missing, malformed, expired, or otherwise invalid credentials (401). */
+export class UnauthorizedError extends DomainError {
+  public constructor(code: ErrorCode, message: string) {
+    super(code, message);
+    this.name = "UnauthorizedError";
+  }
+}
+
+/** An authenticated caller may not perform this operation (403). */
+export class ForbiddenError extends DomainError {
+  public constructor(code: ErrorCode, message: string) {
+    super(code, message);
+    this.name = "ForbiddenError";
+  }
+}
+
 /** A referenced entity does not exist (404). */
 export class NotFoundError extends DomainError {
   public constructor(code: ErrorCode, message: string) {
     super(code, message);
     this.name = "NotFoundError";
+  }
+}
+
+/** The caller exceeded a request rate limit (429). */
+export class TooManyRequestsError extends DomainError {
+  public constructor(code: ErrorCode, message: string) {
+    super(code, message);
+    this.name = "TooManyRequestsError";
   }
 }
 

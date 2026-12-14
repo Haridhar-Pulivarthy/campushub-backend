@@ -19,8 +19,12 @@ import StatusMessage from "./StatusMessage.tsx";
 export interface BookingFormProps {
   /** The resource chosen in the directory, or null if none is selected. */
   resource: Resource | null;
-  /** Sent as the reservation's userId. */
+  /** The signed-in user, shown in the hint (the server sets the owner). */
   userId: string;
+  /** Bearer token from the session. */
+  accessToken: string;
+  /** Called when the server rejects the token (401). */
+  onUnauthorized: () => void;
   /** Called once a reservation has been created. */
   onBooked: (reservation: Reservation) => void;
 }
@@ -28,6 +32,8 @@ export interface BookingFormProps {
 function BookingForm({
   resource,
   userId,
+  accessToken,
+  onUnauthorized,
   onBooked,
 }: BookingFormProps): ReactElement {
   const startId = useId();
@@ -45,7 +51,7 @@ function BookingForm({
     changeStart,
     changeEnd,
     submit,
-  } = useBookingForm({ resource, userId, onBooked });
+  } = useBookingForm({ resource, accessToken, onUnauthorized, onBooked });
 
   function handleStartChange(event: ChangeEvent<HTMLInputElement>): void {
     changeStart(event.target.value);

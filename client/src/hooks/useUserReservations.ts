@@ -3,7 +3,8 @@
  *
  * The last successfully loaded list is kept while a refresh is in flight or
  * after a refresh fails, so a failed reload never discards known data or
- * makes a completed cancellation look like it failed.
+ * makes a completed cancellation look like it failed. Every request carries
+ * the session's bearer token; a 401 ends the session (onUnauthorized).
  */
 import { useEffect, useRef, useState } from "react";
 
@@ -11,6 +12,7 @@ import type { Reservation } from "../../../shared/api.d.ts";
 import {
   cancelReservation,
   fetchUserReservations,
+  isUnauthorizedError,
 } from "../api/campushubApi.ts";
 import { getErrorMessage } from "../utils/errors.ts";
 
@@ -47,13 +49,17 @@ interface LoadFailure {
 }
 
 /**
- * @param userId - Whose reservations to load.
+ * @param userId - The signed-in user (the server rejects anyone else with 403).
+ * @param accessToken - Bearer token from the session.
  * @param refreshToken - Changing this value triggers a reload (e.g. after a
  *   booking is created elsewhere on the page).
+ * @param onUnauthorized - Called when the server rejects the token (401).
  */
 export function useUserReservations(
   userId: string,
+  accessToken: string,
   refreshToken: number,
+  onUnauthorized: () => void,
 ): UseUserReservationsResult {
   const [reloadCount, setReloadCount] = useState<number>(0);
   const [loaded, setLoaded] = useState<LoadedList | null>(null);
@@ -68,7 +74,7 @@ export function useUserReservations(
   useEffect((): (() => void) => {
     // Responses for a superseded request are dropped.
     let ignore = false;
-    void fetchUserReservations(userId).then(
+    void fetchUserReservations(userId, accessToken).then(
       (reservations: Reservation[]): void => {
         if (!ignore) {
           setLoaded({ key: requestKey, userId, reservations });
@@ -77,13 +83,16 @@ export function useUserReservations(
       (err: unknown): void => {
         if (!ignore) {
           setFailure({ key: requestKey, message: getErrorMessage(err) });
+          if (isUnauthorizedError(err)) {
+            onUnauthorized();
+          }
         }
       },
     );
     return (): void => {
       ignore = true;
     };
-  }, [userId, requestKey]);
+  }, [userId, accessToken, requestKey, onUnauthorized]);
 
   const current = loaded !== null && loaded.userId === userId ? loaded : null;
   const loadError =
@@ -106,7 +115,7 @@ export function useUserReservations(
       }),
     );
     try {
-      const cancelled = await cancelReservation(reservationId);
+      const cancelled = await cancelReservation(reservationId, accessToken);
       setCancelStates(
         (prev: Record<string, CancelState>): Record<string, CancelState> => {
           const next = { ...prev };
@@ -132,6 +141,9 @@ export function useUserReservations(
       reload();
       return cancelled;
     } catch (err) {
+      if (isUnauthorizedError(err)) {
+        onUnauthorized();
+      }
       setCancelStates(
         (prev: Record<string, CancelState>): Record<string, CancelState> => ({
           ...prev,

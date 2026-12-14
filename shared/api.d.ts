@@ -39,17 +39,16 @@ export interface Reservation {
 }
 
 /**
- * Body of POST /reservations (CreateReservationRequest schema). `status` is
- * optional; when omitted the backend applies its default (PENDING).
+ * Body of POST /reservations (CreateReservationRequest schema). Only these
+ * fields are accepted: the owner is the authenticated caller (bearer JWT) and
+ * every new reservation is PENDING, so `userId` and `status` are rejected.
  */
 export interface CreateReservationRequest {
   resourceId: string;
-  userId: string;
-  /** ISO-8601 date-time string. */
+  /** ISO-8601 date-time with a time zone (`Z` or `±HH:mm`). */
   startTime: string;
-  /** ISO-8601 date-time string. */
+  /** ISO-8601 date-time with a time zone; after startTime. */
   endTime: string;
-  status?: ReservationStatus;
 }
 
 /** Standard error envelope (ErrorResponse schema). */

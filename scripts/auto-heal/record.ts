@@ -42,6 +42,7 @@ export function isRepairRecord(value: unknown): value is RepairRecord {
 }
 
 export async function readRepairRecord(file: string): Promise<RepairRecord> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- callers pass OUT_DIR/repair.json, a workflow-controlled path with a literal file name
   const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
   if (!isRepairRecord(parsed)) {
     throw new Error(`${file} is not a valid repair record`);

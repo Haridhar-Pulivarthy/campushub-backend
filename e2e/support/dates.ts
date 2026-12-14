@@ -115,6 +115,15 @@ export function zonedSlot(day: CalendarDay, time: string): Slot {
  * whitespace matches any whitespace: engines differ on whether "10:00 AM"
  * uses a space or U+202F (narrow no-break space).
  */
+/**
+ * An anchored RegExp (`^…$`) from a source built with flexibleSpaces, which
+ * escapes every metacharacter. Keeps the one non-literal RegExp in one place.
+ */
+export function anchoredPattern(source: string): RegExp {
+  // eslint-disable-next-line security/detect-non-literal-regexp -- test-only; sources come from flexibleSpaces, which escapes every metacharacter, so no input can change the pattern's structure
+  return new RegExp(`^${source}$`);
+}
+
 export function flexibleSpaces(text: string): string {
   return text
     .trim()

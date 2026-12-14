@@ -1,5 +1,6 @@
 import js from "@eslint/js";
 import { defineConfig, globalIgnores } from "eslint/config";
+import security from "eslint-plugin-security";
 import tseslint from "typescript-eslint";
 
 // Backend only: client/ has its own eslint.config.js and is linted from there.
@@ -16,8 +17,19 @@ export default defineConfig([
     "playwright/.cache",
   ]),
   {
+    // A suppression that no longer suppresses anything is an error, so
+    // stale eslint-disable comments cannot accumulate (Lab 10).
+    linterOptions: { reportUnusedDisableDirectives: "error" },
+  },
+  {
     files: ["**/*.ts"],
-    extends: [js.configs.recommended, tseslint.configs.recommended],
+    // Lab 10: eslint-plugin-security's recommended rules (all "warn") run on
+    // every backend .ts file. `npm run lint:security` fails on any warning.
+    extends: [
+      js.configs.recommended,
+      tseslint.configs.recommended,
+      security.configs.recommended,
+    ],
     languageOptions: {
       ecmaVersion: 2023,
     },
