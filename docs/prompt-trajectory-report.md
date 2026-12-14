@@ -275,10 +275,6 @@ jobs have only been skipped, correctly, on healthy commits.
 
 ## 8. Agentic SDLC Reflection
 
-> **DRAFT, awaiting the student's review.** The agent wrote this text from the
-> session records, in the student's voice. Remove this note once the student has
-> approved or revised it.
-
 I started CampusHub by writing rules, not code. My first real prompt turned a
 generated CLAUDE.md into four categories of course constraints, and that made
 later steering cheaper. In Lab 3 I asked for controllers to format their own
