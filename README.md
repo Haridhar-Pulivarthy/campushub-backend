@@ -17,10 +17,10 @@ coding agent working under the rules in [`CLAUDE.md`](CLAUDE.md).
 - **Quality gate:** one command, `npm test`, runs every suite. The same command
   runs in CI on each pull request.
 
-| Production status | Value                                                                 |
-| ----------------- | --------------------------------------------------------------------- |
-| Live URL          | **PLACEHOLDER:** not deployed yet (`https://<service>.onrender.com`)  |
-| Production checks | **PLACEHOLDER:** not done yet ([checklist](#production-verification)) |
+| Production status | Value                                                       |
+| ----------------- | ----------------------------------------------------------- |
+| Live URL          | <https://campushub-omcq.onrender.com> (API under `/api/v1`) |
+| Production checks | Passed on 2026-12-18 ([results](#production-verification))  |
 
 **New here?** Run it with [Docker Compose](#run-with-docker-compose), or set up
 [local development](#develop-locally). Then read `CLAUDE.md` before changing
@@ -34,7 +34,7 @@ flowchart LR
     Dev["Authorized developer<br/>signs a demo token"]
 
     subgraph Render["Render: one free web service"]
-        Proxy["Render proxy<br/>HTTPS"]
+        Proxy["Render proxies (three hops)<br/>HTTPS"]
         subgraph Container["One container, one Node.js process"]
             MW["Middleware<br/>headers, rate limits, authentication, sanitizing"]
             SPA["Compiled React client<br/>served at /"]
@@ -54,9 +54,9 @@ flowchart LR
     API -->|"Mongoose"| Atlas
 ```
 
-This is the target deployment. Docker Compose runs the same image with a local
-MongoDB container instead of Atlas and no proxy. In development, Vite serves the
-client and forwards `/api` to the backend.
+This is the production deployment. Docker Compose runs the same image with a
+local MongoDB container instead of Atlas and no proxy. In development, Vite
+serves the client and forwards `/api` to the backend.
 
 - **Layers:** Route → Controller → Service → Model, with imports only going
   down. `src/middleware/errorHandler.ts` is the only place errors become
@@ -283,17 +283,24 @@ Render and are never stored in this repository.
 
 ### Production verification
 
-> **PLACEHOLDER.** Nothing below has been checked in production. Fill in the
-> results and date after deployment.
+Checked against <https://campushub-omcq.onrender.com> on 2026-12-18, through
+the API with a 30-minute `demo-student` token. Full results:
+[`docs/deployment.md`](docs/deployment.md#verified-results).
 
-| Check                                                            | Result  |
-| ---------------------------------------------------------------- | ------- |
-| Page and `/api/v1/health` load without signing in                | Pending |
-| Reservation routes reject missing and altered tokens             | Pending |
-| Book, see it listed, get a 409 for the same slot, cancel         | Pending |
-| Bookings survive a restart                                       | Pending |
-| Rate limit applies; invented forwarded addresses do not reset it | Pending |
-| `TRUST_PROXY_HOPS` matches Render's real proxy count             | Pending |
+| Check                                                            | Result                                     |
+| ---------------------------------------------------------------- | ------------------------------------------ |
+| Page and `/api/v1/health` load without signing in                | Pass (200)                                 |
+| Reservation routes reject missing and altered tokens             | Pass (401)                                 |
+| Another user's bookings are refused                              | Pass (403)                                 |
+| Book, see it listed, get a 409 for the same slot, cancel         | Pass (201, listed, 409, 200)               |
+| Bookings survive a restart                                       | Pass                                       |
+| Rate limit applies; invented forwarded addresses do not reset it | Pass (429 per address and per user)        |
+| `TRUST_PROXY_HOPS` matches Render's real proxy count             | Pass at 3. The first value, 1, was too low |
+
+With `TRUST_PROXY_HOPS` at 1 or 2 the app saw a proxy's address instead of the
+client's, so visitors shared rate-limit budgets. `render.yaml` now sets 3. At
+that value a second network has its own budget: while one computer was held at
+429 for 90 seconds, a phone on mobile data still got 200.
 
 ## Troubleshooting
 

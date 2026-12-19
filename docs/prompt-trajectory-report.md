@@ -270,8 +270,9 @@ jobs have only been skipped, correctly, on healthy commits.
   not separate human from agent lines, and the origin of pasted prompts is
   unknown.
 - **Lab 11** was optional and skipped, so there is nothing to report for it.
-- **Production:** at the time of writing the app is not deployed, so this report
-  makes no claim about it.
+- **Production:** the app was deployed and verified on 2026-12-18, after this
+  report was written. The results are in `docs/deployment.md`; this report
+  makes no further claim about production.
 
 ## 8. Agentic SDLC Reflection
 

@@ -1013,3 +1013,12 @@ Changes since section 9 that affect the security model:
     possible.
 - **Identity provider.** Still none. Production tokens are signed by the
   operator with the deployed `JWT_SECRET` (`docs/deployment.md`, step 5).
+- **Production verification (2026-12-18).** Authentication, ownership,
+  conflict, cancellation, persistence, and both rate limits behaved in
+  production as tested (`docs/deployment.md`, Verified results). One finding
+  (CH-11): the initial `TRUST_PROXY_HOPS=1` was too low. The app saw one of
+  three Render proxy addresses, so all visitors shared the per-address
+  budgets; at 2 it saw a different address per connection. Measured and
+  corrected to 3, where one client maps to one address and a second network
+  keeps its own budget. Invented `X-Forwarded-For` values had no effect at
+  any setting.
