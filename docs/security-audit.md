@@ -1022,3 +1022,15 @@ Changes since section 9 that affect the security model:
   corrected to 3, where one client maps to one address and a second network
   keeps its own budget. Invented `X-Forwarded-For` values had no effect at
   any setting.
+- **Vite advisory (2026-12-18).** The client `audit:ci` began failing on
+  GHSA-p4f5-76q4-ffq7 (critical): the Vite 8.3.0–8.3.6 development server
+  allows remote code execution when it is exposed on a network. The client
+  had 8.3.5. Exposure was limited to development: `client/vite.config.ts`
+  sets no `host`, so the server listens on localhost only, and production
+  serves the compiled client from Express without Vite. Fixed with
+  `npm audit fix` (no `--force`) in `client/`, a lockfile-only change to
+  Vite 8.4.4 that also resolves GHSA-rfgr-cjwv-66j6 (moderate, `semver`
+  6.3.1 → 6.3.2). Vite 8.4.4 declares one new optional dependency,
+  `napi-windows-process-start-time` 0.1.0, approved by the project owner;
+  its registry signature verifies. The client audit reports 0
+  vulnerabilities; no check, test, or threshold was changed.
