@@ -1,271 +1,359 @@
 # CampusHub
 
-Campus resource reservation system for CS 5500. This repository holds both
-parts of the app:
+[![CI](https://github.com/Haridhar-Pulivarthy/campushub-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Haridhar-Pulivarthy/campushub-backend/actions/workflows/ci.yml)
 
-| Path      | What                                                                                                                                                                      |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/`    | Backend — Express 5 + Mongoose 9 (TypeScript), port 3000; domain errors in `services/errors.ts`, one error handler in `middleware/errorHandler.ts`                        |
-| `client/` | Frontend — React 19 + TypeScript + Vite, port 5173; data and form logic in `src/hooks/` (`useResources`, `useCreateReservation`, `useUserReservations`, `useBookingForm`) |
-| `shared/` | API types used by both backend and client (`api.d.ts`, declarations only)                                                                                                 |
-| `docs/`   | OpenAPI contract (`openapi.yaml`), deployment guide, security audit and scan results, steering, verification, and refactoring records                                     |
+CampusHub lets students browse campus rooms, equipment, and labs, reserve a time
+slot, and manage their own bookings. Its core promise is that two people never
+hold the same resource at the same time. It was built for CS 5500 with an AI
+coding agent working under the rules in [`CLAUDE.md`](CLAUDE.md).
 
-Project rules for contributors (and AI assistants) are in `CLAUDE.md`.
+**At a glance**
 
-## Prerequisites
+- **Stack:** Express 5, Mongoose 9, and MongoDB; React 19 and Vite; TypeScript
+  throughout.
+- **Shape:** one container serves both the web app and the API.
+- **Security:** every reservation request needs a signed token, and students can
+  only see and cancel their own bookings.
+- **Quality gate:** one command, `npm test`, runs every suite. The same command
+  runs in CI on each pull request.
 
-- **Node.js 24** (developed with 24.19.0 / npm 12)
-- **Docker Desktop**, for the MongoDB 8 container
-- Windows PowerShell (commands below); other shells work with equivalent syntax
+| Production status | Value                                                       |
+| ----------------- | ----------------------------------------------------------- |
+| Live URL          | <https://campushub-omcq.onrender.com> (API under `/api/v1`) |
+| Production checks | Passed on 2026-12-18 ([results](#production-verification))  |
 
-## First-time setup
+**New here?** Run it with [Docker Compose](#run-with-docker-compose), or set up
+[local development](#develop-locally). Then read `CLAUDE.md` before changing
+code.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser["Browser<br/>React single-page app"]
+    Dev["Authorized developer<br/>signs a demo token"]
+
+    subgraph Render["Render: one free web service"]
+        Proxy["Render proxies (three hops)<br/>HTTPS"]
+        subgraph Container["One container, one Node.js process"]
+            MW["Middleware<br/>headers, rate limits, authentication, sanitizing"]
+            SPA["Compiled React client<br/>served at /"]
+            API["API at /api/v1<br/>Routes → Controllers → Services → Models"]
+            Lock["In-memory booking lock<br/>one per resource"]
+        end
+    end
+
+    Atlas[("MongoDB Atlas<br/>free cluster")]
+
+    Dev -. "token, shared privately" .-> Browser
+    Browser -->|"page and API calls, same origin"| Proxy
+    Proxy --> MW
+    MW --> SPA
+    MW --> API
+    API --> Lock
+    API -->|"Mongoose"| Atlas
+```
+
+This is the production deployment. Docker Compose runs the same image with a
+local MongoDB container instead of Atlas and no proxy. In development, Vite
+serves the client and forwards `/api` to the backend.
+
+- **Layers:** Route → Controller → Service → Model, with imports only going
+  down. `src/middleware/errorHandler.ts` is the only place errors become
+  responses.
+- **Shared types:** `shared/api.d.ts` defines the API types once for both sides.
+- **Booking safety:** the availability check, overlap check, and insert run
+  inside a lock for that resource.
+
+## Repository structure
+
+| Path                                              | Contents                                                                                 |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `src/`                                            | Backend: `routes/`, `controllers/`, `services/`, `models/`, `middleware/`, `config/`     |
+| `src/server.ts`, `src/seed.ts`                    | The two entry points: HTTP server and seed command                                       |
+| `client/`                                         | React client with its own `package.json`; data and form logic lives in `src/hooks/`      |
+| `shared/`                                         | API type declarations used by both sides                                                 |
+| `e2e/`                                            | Playwright tests and their Gherkin scenarios                                             |
+| `scripts/`                                        | Development token signer and the auto-heal tooling                                       |
+| `.github/workflows/ci.yml`                        | CI and auto-heal                                                                         |
+| `Dockerfile`, `docker-compose.yml`, `render.yaml` | Production image, local stack, and Render service definition                             |
+| `docs/`                                           | API contract, deployment guide, security audit, and lab records ([list](#documentation)) |
+
+## Run with Docker Compose
+
+Needs Docker Desktop. Node.js 24 is also needed to generate the secret and sign
+a token, and `npm install` must have been run once. Commands are for PowerShell.
 
 ```powershell
-# From the repository root
-npm install
-cd client
-npm install
-cd ..
+$env:JWT_SECRET = node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+docker compose up --build --detach --wait      # http://localhost:8080
+docker compose exec app node dist/seed.js      # adds four starter resources
+npm run --silent token:dev -- demo-student | Set-Clipboard
+```
 
-# Create the MongoDB container (skip if campushub-mongo already exists)
+Open http://localhost:8080, paste into **Access token**, and choose **Sign in**.
+
+`docker compose down` stops the stack and keeps the bookings. Adding `--volumes`
+deletes them. Keep the same `JWT_SECRET` between runs, or existing tokens stop
+working.
+
+## Develop locally
+
+Needs Node.js 24 (developed with 24.19.0) and Docker for MongoDB.
+
+```powershell
+# Once, from the repository root
+npm install
+npm install --prefix client
 docker run -d --name campushub-mongo -p 27017:27017 mongo:8
 ```
 
-A new database has no resources to book. Add the starter set once the
-container is running; rerunning it adds only what is missing and changes
-nothing else:
-
 ```powershell
-$env:MONGODB_URI = "mongodb://localhost:27017/campushub"
-npm run build; if ($?) { npm run seed }
-```
-
-## Running with Docker
-
-The production image (Express serving the compiled client and the API) with
-its own MongoDB, on http://localhost:8080:
-
-```powershell
-$env:JWT_SECRET = node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
-docker compose up --build --detach --wait
-docker compose exec app node dist/seed.js
-npm run --silent token:dev -- demo-student      # paste into the sign-in form
-```
-
-Cloud deployment (Render and MongoDB Atlas) is described in
-[`docs/deployment.md`](docs/deployment.md). All settings are listed in
-`.env.example`.
-
-## Running locally for development
-
-Use two terminals.
-
-```powershell
-# Terminal 1 — database + backend (repository root)
+# Terminal 1: database and backend on http://localhost:3000/api/v1
 docker start campushub-mongo
 $env:MONGODB_URI = "mongodb://localhost:27017/campushub"
-# Signing secret for development tokens: random, at least 32 bytes, never
-# committed. Generate a new one per terminal session (or keep it in your own
-# git-ignored .env); tokens minted with an old secret stop working.
 $env:JWT_SECRET = node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
-npm run build; if ($?) { npm start }      # http://localhost:3000/api/v1
+npm run build
+npm run seed                                   # first time only
+npm run --silent token:dev -- student-001 | Set-Clipboard
+npm start
 ```
 
 ```powershell
-# Terminal 2 — frontend
-cd client
-npm run dev                                # open http://localhost:5173
+# Terminal 2: client on http://localhost:5173
+npm run dev --prefix client
 ```
 
-`MONGODB_URI` and `JWT_SECRET` are required; the backend exits with
-`MissingEnvError` if either is not set in that terminal, and with
-`InvalidJwtSecretError` if the secret is shorter than 32 bytes or too
-repetitive. Optional: `RESERVATION_MAX_DURATION_MINUTES` (default 480) and
-`RESERVATION_MAX_ADVANCE_DAYS` (default 90) change the booking limits, and
-`RATE_LIMIT_API_PER_MINUTE` (default 300 per client IP) and
-`RATE_LIMIT_RESERVATION_WRITES_PER_MINUTE` (default 30 per user) change the
-rate limits. In development every browser reaches the API through the Vite
-proxy, so all of them share one IP budget.
+After changing backend code, stop the server, then run `npm run build` and
+`npm start` again.
 
-### How the frontend reaches the backend
+## Configuration
 
-The client calls the relative path `/api/v1/...`. In development, the Vite dev
-server proxies every `/api` request to `http://localhost:3000`
-(`client/vite.config.ts`), so the browser only talks to `localhost:5173` and
-the backend needs no CORS configuration. The backend must be running for the
-UI to load data; if it is not, the UI shows a connection error with a Retry
-button. In production Express serves the compiled client itself, so the page
-and the API also share one origin.
+Settings are read from environment variables. [`.env.example`](.env.example)
+lists them all. Docker Compose reads a `.env` file; `npm start`, `npm run seed`,
+and `npm run token:dev` read only the terminal's environment.
 
-### Signing in (development)
+| Variable                                   | Needed     | Default | Purpose                                                          |
+| ------------------------------------------ | ---------- | ------- | ---------------------------------------------------------------- |
+| `MONGODB_URI`                              | Yes        | none    | Database connection string. Secret in production                 |
+| `JWT_SECRET`                               | Yes        | none    | Signs and checks tokens; at least 32 random bytes. Always secret |
+| `PORT`                                     | No         | 3000    | HTTP port. Render sets it                                        |
+| `TRUST_PROXY_HOPS`                         | Production | 0       | Exact number of proxies in front of the app                      |
+| `FRONTEND_DIR`                             | No         | none    | Compiled client to serve. Set by the Docker image                |
+| `RESERVATION_MAX_DURATION_MINUTES`         | No         | 480     | Longest booking                                                  |
+| `RESERVATION_MAX_ADVANCE_DAYS`             | No         | 90      | How far ahead a booking may start                                |
+| `RATE_LIMIT_API_PER_MINUTE`                | No         | 300     | Requests per client address                                      |
+| `RATE_LIMIT_RESERVATION_WRITES_PER_MINUTE` | No         | 30      | Bookings and cancellations per user                              |
+| `APP_PORT`                                 | No         | 8080    | Docker Compose only: port on your computer                       |
 
-Reservation endpoints require a bearer JWT. There is no login page or token
-endpoint and no production identity provider yet; for development you mint a
-token yourself with the backend's secret:
+The server refuses to start without `MONGODB_URI` or with a missing or weak
+`JWT_SECRET`. Never commit either one or put it in a `VITE_` variable.
+
+## Seed data and demonstration tokens
+
+**Resources.** `npm run seed` (after a build) adds four starter resources to the
+database in `MONGODB_URI`. It can be run again safely: it adds only what is
+missing and never changes or deletes anything.
+
+**Users.** CampusHub stores no accounts and has no login page. A user is the
+name inside a signed token. Anyone with access to the deployment's `JWT_SECRET`
+can sign one:
 
 ```powershell
-# Terminal 3 — repository root, same $env:JWT_SECRET as Terminal 1
-$env:JWT_SECRET = "<the value from Terminal 1>"
-npm run --silent token:dev -- student-001        # prints a token valid 8 h
-npm run --silent token:dev -- student-002 30     # another student, 30 min
+npm run --silent token:dev -- student-001        # valid for 8 hours
+npm run --silent token:dev -- student-002 30     # valid for 30 minutes; at most 720
 ```
 
-Open http://localhost:5173, paste the token into **Access token**, and select
-**Sign in**. The token is kept only in that tab's memory: reloading the page
-or selecting **Sign out** clears it, and the app returns to the sign-in form
-(with an explanation) if the server rejects the token. Never commit or share
-tokens; they are credentials.
-
-Manual check of the security behavior:
-
-1. Sign in as `student-001`, book a resource, and see it in My Bookings
-   with status Pending (the form has no user or status field).
-2. Cancel it from My Bookings.
-3. Book again, sign out, and sign in as `student-002`: My Bookings is
-   empty; `student-001`'s booking is not visible or cancellable.
-4. Optional, from PowerShell (`$t` is a `student-002` token):
-   `Invoke-RestMethod http://localhost:3000/api/v1/reservations/user/student-001 -Headers @{ Authorization = "Bearer $t" }`
-   fails with 403, and the same call without the header fails with 401.
-5. Restart the backend with a new `JWT_SECRET`: the open tab's next
-   reservation request is rejected and the app asks you to sign in again.
+A token is a credential: share it privately and never commit it. The app keeps
+it in memory only, so reloading the page signs you out. The production steps,
+including how to keep secrets out of a recording, are in
+[`docs/deployment.md`](docs/deployment.md).
 
 ## API
 
-Base URL `http://localhost:3000/api/v1`; full contract in `docs/openapi.yaml`.
+Base path `/api/v1`. Full contract: [`docs/openapi.yaml`](docs/openapi.yaml).
 
-| Method | Path                         | Auth                | Purpose                                                       |
-| ------ | ---------------------------- | ------------------- | ------------------------------------------------------------- |
-| GET    | `/health`                    | Public              | Liveness check                                                |
-| GET    | `/resources?type=`           | Public              | List resources (`ROOM`, `EQUIPMENT`, `LAB`)                   |
-| POST   | `/reservations`              | Bearer              | Create a PENDING reservation for the caller (409 on conflict) |
-| GET    | `/reservations/user/:userId` | Bearer, own id only | The caller's non-cancelled reservations                       |
-| PATCH  | `/reservations/:id/cancel`   | Bearer, owner only  | Cancel one of the caller's reservations (idempotent)          |
+| Method | Path                         | Access          | Purpose                                           |
+| ------ | ---------------------------- | --------------- | ------------------------------------------------- |
+| GET    | `/health`                    | Public          | Liveness check                                    |
+| GET    | `/resources`                 | Public          | List resources; optional `type` and `isAvailable` |
+| POST   | `/reservations`              | Signed in       | Book a slot for the caller                        |
+| GET    | `/reservations/user/:userId` | Own ID only     | The caller's active bookings                      |
+| PATCH  | `/reservations/:id/cancel`   | Booking's owner | Cancel a booking                                  |
 
-Missing or invalid tokens get 401; another user's data gets 403; too many
-requests get 429 (with `Retry-After` and `RateLimit` headers). Request bodies
-must be uncompressed UTF-8 JSON of at most 100 kB (otherwise 415 or 413).
-Simultaneous bookings of the same resource are serialized, so exactly one
-wins and the rest get 409 (single backend process only). See
-`docs/security-audit.md` for the security model and its limitations, and
-`docs/security-scan-results.md` for scan results.
+Protected requests send `Authorization: Bearer <token>`. The booking's owner
+always comes from the token, never from the request.
 
-## Verification
+| Status    | Meaning                                         |
+| --------- | ----------------------------------------------- |
+| 400       | Invalid input or booking rule broken            |
+| 401 / 403 | No valid token / not your data                  |
+| 404       | Unknown reservation or path                     |
+| 409       | The slot is already booked                      |
+| 413 / 415 | Body over 100 kB / compressed or not UTF-8      |
+| 429       | Too many requests; see the `Retry-After` header |
 
-Automated checks:
+## Testing
 
-```powershell
-# Backend (repository root); typecheck also checks shared/api.d.ts
-npm run typecheck
-npm run lint
-npm run build
-npm test                 # everything below, in order; stops at a failure
-npm run test:scripts     # auto-heal policy, workflow, and suppression tests
-npm run test:coverage    # Jest + Supertest (in-memory MongoDB) with coverage
-npm run test:e2e         # Playwright (see below)
-npm run test:unit        # Jest alone, without coverage
-
-# Security scans (also run by the CI `security` job)
-npm run lint:security    # eslint-plugin-security, zero warnings allowed
-npm run audit:ci         # npm audit, fails on high or critical
-
-# Frontend
-cd client
-npm run typecheck
-npm run lint
-npm run build
-npm run audit:ci
-```
-
-`npm test` needs the Playwright browsers and free ports (next section).
-Coverage is measured over all backend code in `src/` and must stay above 80%.
-The figure covers the backend only; frontend behavior is verified through
-the Playwright tests in three browsers.
-
-`npm audit` at the root still reports 18 moderate advisories in Jest's
-development dependencies; the only fix is a forced Jest downgrade, so they
-are deferred (see `docs/security-scan-results.md`).
-
-### End-to-end tests (Playwright)
+`npm test` runs all three suites in order and stops at the first failure. It
+needs the Playwright browsers and free ports 3000, 5173, and 27027.
 
 ```powershell
-# One-time: download the browsers (about 500 MB)
-npx playwright install chromium firefox webkit
-
-# Stop any dev servers on 3000/5173 first, then:
-npm run test:e2e                           # all browsers; same as: npx playwright test
-npx playwright test --project=firefox      # one browser (chromium | firefox | webkit)
-npx playwright show-report                 # open the last HTML report
-npx playwright test --ui                   # interactive UI mode
+npx playwright install chromium firefox webkit   # once, about 500 MB
+npm test
 ```
 
-- **Servers:** Playwright builds and starts the backend on 3000 and the Vite
-  dev server on 5173, runs `e2e/**/*.spec.ts` with one worker, then stops
-  both. If either port is busy the run fails rather than reuse that server.
-- **Database:** the backend runs through `e2e/support/start-api.ts` against an
-  in-memory MongoDB, `campushub_e2e`, on `127.0.0.1:27027` (must be free; the
-  launcher refuses to start otherwise). Any `MONGODB_URI` in the shell is
-  ignored, so the development database and Docker are never used.
-- **Fixtures:** `e2e/reservation.spec.ts` implements
-  `e2e/scenarios/reservation.feature` (each Gherkin step is a `test.step`).
-  Its `db` fixture (`e2e/support/fixtures.ts`) connects only after confirming
-  that the server is the E2E instance (host, port, database name, and data
-  directory), empties the reservations and resources before every test
-  (each browser, repeat, and retry), and seeds that scenario's data. Bookings
-  themselves always go through the browser.
-- **Authentication:** `playwright.config.ts` generates a random JWT secret
-  for each run and passes it only to the API server. Specs mint tokens with
-  it (`e2e/support/auth.ts`) and sign in through the UI; nothing is
-  committed and the Vite server never sees the secret.
-- **Locale and time zone:** browsers run in `en-US` / `America/Los_Angeles`,
-  and booking times are always "tomorrow" in that zone, so results do not
-  depend on the host's time zone or the date.
-- **Output:** `test-results/` (traces kept for failed tests) and
-  `playwright-report/`, both git-ignored.
+| Command                 | Runs                                                        |
+| ----------------------- | ----------------------------------------------------------- |
+| `npm run test:scripts`  | Auto-heal policy and workflow tests                         |
+| `npm run test:unit`     | Jest and Supertest against an in-memory MongoDB             |
+| `npm run test:coverage` | The same with coverage; fails below 81%                     |
+| `npm run test:e2e`      | Playwright in Chromium, Firefox, and WebKit                 |
+| `npm run typecheck`     | Types for the backend, shared types, scripts, and E2E tests |
+| `npm run lint`          | Backend lint; `npm run lint:security` allows no warnings    |
+| `npm run audit:ci`      | Dependency audit; fails on high or critical                 |
 
-Known limitations:
+The client has its own `typecheck`, `lint`, `build`, and `audit:ci`; run them in
+`client/`.
 
-- **WebKit on Windows:** during repeated runs the WebKit conflict test timed
-  out twice in 28 executions (2026-11). Both times `locator.click` on "Book
-  resource" stalled at "scrolling into view if needed" after the button was
-  visible, enabled, and stable, and no `POST /api/v1/reservations` reached
-  the app. This points at the WebKit driver rather than CampusHub, but the
-  root cause has not been established. The test is left unchanged (no
-  retries, longer timeouts, or skips); rerun and inspect the trace if it
-  recurs.
-- **Slow mongod start:** once (2026-11-24) the run aborted before any test
-  with `GenericMMSError: Instance failed to start within 10000ms`; mongod
-  normally starts in about a second, and the next run passed. If it recurs,
-  rerun and check what else is loading the machine.
-- **One run at a time:** mongod uses the fixed directory
-  `%TEMP%\campushub-e2e-mongo`, wiped at the start of each run. Windows
-  force-stops the launcher, so one run's files (about 160 MB) remain until
-  the next run. Do not start two E2E runs at once: on Windows the second
-  fails on the busy ports; on macOS/Linux it could wipe the first run's data
-  directory before failing.
+No suite uses your development database or needs `MONGODB_URI` or `JWT_SECRET`.
+Playwright starts its own servers and an in-memory database, and refuses to
+reuse servers that are already running. To run one browser, use
+`npx playwright test --project=firefox`. To open the last report, use
+`npx playwright show-report`.
 
-Proxy smoke test, with both servers running (read-only):
+### Latest results
 
-```powershell
-curl.exe -i "http://localhost:5173/api/v1/resources?type=ROOM"
-curl.exe -i "http://localhost:5173/api/v1/reservations/user/student-001"
-```
+Version `9e2e0cd` on `main`, 2026-12-14. The local run covered the same code
+before it was committed.
 
-Manual browser checks: load the directory and switch type filters; submit the
-form empty and with the end before the start; book a slot and confirm it
-appears in My Bookings with the correct local times; book the same slot again
-and confirm the 409 conflict message; cancel and confirm the list refreshes;
-stop the backend and confirm the error and Retry recovery.
+| Check                | Local (Windows, Node 24.19.0)                    | Hosted ([run 49395914227][ci-run]) |
+| -------------------- | ------------------------------------------------ | ---------------------------------- |
+| Script tests         | 30 passed                                        | 30 passed                          |
+| Jest                 | 182 passed, 11 suites                            | 182 passed, 11 suites              |
+| Playwright           | 18 passed (6 tests × 3 browsers)                 | 18 passed                          |
+| Coverage: statements | 86.83%                                           | 86.83%                             |
+| Coverage: branches   | 89.16%                                           | 89.16%                             |
+| Coverage: functions  | 83.33%                                           | 83.33%                             |
+| Coverage: lines      | 86.92%                                           | 86.92%                             |
+| Lint, types, audit   | Passed                                           | Passed                             |
+| Production image     | Built; 17 checks passed on the running container | Built                              |
 
-Lab 5 results — which checks were automated and which were manual — are
-recorded in `docs/lab5-verification.md`. Lab 6 context optimization,
-refactoring, and verification are recorded in
-[`docs/lab6-refactoring.md`](docs/lab6-refactoring.md).
+[ci-run]: https://github.com/Haridhar-Pulivarthy/campushub-backend/actions/runs/49395914227
 
-`npm run lint` at the repository root lints the backend (`eslint.config.js`);
-`client/` is linted separately from `client/`. GitHub Actions
-(`.github/workflows/ci.yml`) runs both lints, the security scans, the Jest
-suite, the full `npm test`, and a production image build on pushes and pull
-requests to `main`. When the Jest job fails on a same-repository PR, an auto-heal
-job attempts one verified AI repair and opens a PR into that PR's branch; setup
-(the `ANTHROPIC_API_KEY` secret and a repository setting) is in
-[`docs/lab8-auto-heal.md`](docs/lab8-auto-heal.md).
+**Coverage measures backend code only** (all of `src/`). Frontend behavior is
+verified by the Playwright tests and has no coverage figure.
+
+## CI/CD and auto-healing
+
+[`ci.yml`](.github/workflows/ci.yml) runs on every push and pull request to
+`main`:
+
+| Job         | Checks                                                   |
+| ----------- | -------------------------------------------------------- |
+| `backend`   | Lint, script tests, Jest                                 |
+| `client`    | Lint                                                     |
+| `security`  | Dependency audits and security lint                      |
+| `full-test` | Types, the full `npm test`, and a production image build |
+
+**Auto-heal.** When Jest fails in the `backend` job of a pull request from this
+repository, four extra jobs reproduce the failure, ask an AI model for one fix,
+verify it, and open a repair pull request into the failing branch. A person must
+review it.
+
+- It may edit at most three existing controller, service, or model files. It may
+  never edit tests, security code, configuration, or dependencies.
+- The job that holds the API key runs no code from the pull request.
+- Coverage, Playwright, and image failures never trigger it.
+- It repaired a planted bug on GitHub in Lab 8. The jobs were restructured in
+  Lab 10, and no repair has run on GitHub since.
+
+Setup and details: [`docs/lab8-auto-heal.md`](docs/lab8-auto-heal.md).
+
+`main` has no branch protection, so GitHub does not enforce these checks before
+a merge.
+
+## Deployment
+
+`render.yaml` defines one free Render web service that builds the `Dockerfile`
+from `main` after the checks pass. Data is stored in a free MongoDB Atlas
+cluster. Follow [`docs/deployment.md`](docs/deployment.md) for setup, seeding,
+the demonstration token, and verification. Secrets are entered or generated in
+Render and are never stored in this repository.
+
+### Production verification
+
+Checked against <https://campushub-omcq.onrender.com> on 2026-12-18, through
+the API with a 30-minute `demo-student` token. Full results:
+[`docs/deployment.md`](docs/deployment.md#verified-results).
+
+| Check                                                            | Result                                     |
+| ---------------------------------------------------------------- | ------------------------------------------ |
+| Page and `/api/v1/health` load without signing in                | Pass (200)                                 |
+| Reservation routes reject missing and altered tokens             | Pass (401)                                 |
+| Another user's bookings are refused                              | Pass (403)                                 |
+| Book, see it listed, get a 409 for the same slot, cancel         | Pass (201, listed, 409, 200)               |
+| Bookings survive a restart                                       | Pass                                       |
+| Rate limit applies; invented forwarded addresses do not reset it | Pass (429 per address and per user)        |
+| `TRUST_PROXY_HOPS` matches Render's real proxy count             | Pass at 3. The first value, 1, was too low |
+
+With `TRUST_PROXY_HOPS` at 1 or 2 the app saw a proxy's address instead of the
+client's, so visitors shared rate-limit budgets. `render.yaml` now sets 3. At
+that value a second network has its own budget: while one computer was held at
+429 for 90 seconds, a phone on mobile data still got 200.
+
+## Troubleshooting
+
+| Symptom                                              | Cause and fix                                                                                                                            |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Backend exits with `MissingEnvError`                 | `MONGODB_URI` or `JWT_SECRET` is not set in that terminal. Variables do not carry over between terminals                                 |
+| Backend exits with `InvalidJwtSecretError`           | The secret is shorter than 32 bytes or too repetitive. Generate a new one                                                                |
+| Backend exits with `EADDRINUSE`                      | Another program is using the port. Stop it or set `PORT`. The Vite proxy always expects port 3000                                        |
+| The app shows a connection error with a Retry button | The backend is not running or not reachable. Start it, then choose Retry                                                                 |
+| The resource list is empty                           | The database has not been seeded. Run `npm run seed`                                                                                     |
+| The app returns to the sign-in form                  | The page was reloaded, the token expired, or the backend started with a different `JWT_SECRET`. Sign a new token with the current secret |
+| Unexpected 429 responses in development              | All browsers share one address behind the Vite proxy. Wait a minute or raise `RATE_LIMIT_API_PER_MINUTE`                                 |
+| Playwright reports that a port is already used       | Stop the development servers on 3000 and 5173, and anything on 27027                                                                     |
+| Playwright says a browser executable does not exist  | Run `npx playwright install chromium firefox webkit`                                                                                     |
+| A Playwright test fails                              | Open `npx playwright show-report`. Traces of failed tests are in `test-results/`                                                         |
+
+To check the development proxy without a browser, run
+`curl.exe -i "http://localhost:5173/api/v1/resources?type=ROOM"` while both
+servers are running. It should return 200.
+
+## Known limitations
+
+- **One instance only.** The booking lock and rate limits live in memory. With
+  two instances, two simultaneous requests could both book a slot. This could
+  also happen briefly while Render replaces the old version during a deploy.
+- **Manual sign-in.** There is no identity provider or login page. Tokens are
+  signed by hand and last at most 12 hours. Changing `JWT_SECRET` cancels all of
+  them.
+- **Cold starts.** Render's free service sleeps after 15 idle minutes and takes
+  about a minute to wake. Atlas pauses a free cluster after 30 idle days.
+- **Backend-only coverage.** See [Latest results](#latest-results).
+- **Development dependencies.** `npm audit` reports 18 moderate issues in Jest's
+  dependencies. The only fix is downgrading Jest. Production dependencies have
+  none.
+- **WebKit on Windows.** In November the WebKit conflict test timed out in 2 of
+  28 runs, when a click never reached the page. The cause is not established.
+  If it recurs, keep the trace and report it; do not add retries or longer
+  timeouts.
+- **One Playwright run at a time.** Its test database uses a fixed port and
+  folder. Once, on 2026-11-24, that database was slow to start and the run
+  stopped; running it again worked.
+
+## Documentation
+
+| Document                                                                                                           | Contents                                           |
+| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| [`CLAUDE.md`](CLAUDE.md)                                                                                           | Rules for contributors and AI agents               |
+| [`docs/deployment.md`](docs/deployment.md)                                                                         | Render and Atlas setup, demo token, recording tips |
+| [`docs/openapi.yaml`](docs/openapi.yaml)                                                                           | API contract                                       |
+| [`docs/security-audit.md`](docs/security-audit.md)                                                                 | Threat model, findings, and remaining risks        |
+| [`docs/security-scan-results.md`](docs/security-scan-results.md)                                                   | Dependency and static scan results                 |
+| [`docs/prompt-trajectory-report.md`](docs/prompt-trajectory-report.md)                                             | How the agent's instructions evolved               |
+| [`docs/lab8-auto-heal.md`](docs/lab8-auto-heal.md)                                                                 | Auto-heal design and setup                         |
+| [`docs/lab7-testing.md`](docs/lab7-testing.md)                                                                     | Backend testing record                             |
+| [`docs/lab6-refactoring.md`](docs/lab6-refactoring.md)                                                             | Refactoring record                                 |
+| [`docs/lab5-verification.md`](docs/lab5-verification.md), [`docs/lab4-steering-log.md`](docs/lab4-steering-log.md) | Earlier records                                    |

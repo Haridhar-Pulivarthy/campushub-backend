@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-CampusHub (CS 5500): Express 5 + Mongoose 9 backend in `src/`, React 19 + Vite client in `client/`, shared API types in `shared/`. API contract: `docs/openapi.yaml`. Setup, run, and manual checks: `README.md`. Backend tests: Jest + Supertest on an in-memory MongoDB (`docs/lab7-testing.md`). End-to-end tests: Playwright in `e2e/` (`playwright.config.ts`). Security model and audit: `docs/security-audit.md`, scan results: `docs/security-scan-results.md`. Containers and deployment: `docs/deployment.md`. Current lab: Lab 12 (final audit and release; the optional Lab 11 was skipped).
+CampusHub (CS 5500): Express 5 + Mongoose 9 backend in `src/`, React 19 + Vite client in `client/`, shared API types in `shared/`. API contract: `docs/openapi.yaml`. Setup, configuration, and test commands: `README.md`. Backend tests: Jest + Supertest on an in-memory MongoDB (`docs/lab7-testing.md`). End-to-end tests: Playwright in `e2e/` (`playwright.config.ts`). Security model and audit: `docs/security-audit.md`, scan results: `docs/security-scan-results.md`. Containers and deployment: `docs/deployment.md`. How these rules evolved: `docs/prompt-trajectory-report.md` (historical; don't read it for coding tasks). Current lab: Lab 12 (final audit and release; the optional Lab 11 was skipped).
 
 These rules are course requirements. Do not weaken or trade them away; if a request conflicts, say so and propose a compliant alternative.
 

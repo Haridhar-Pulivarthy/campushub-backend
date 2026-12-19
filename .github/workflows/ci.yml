@@ -141,7 +141,9 @@ jobs:
     name: Full test suite (npm test) + production image
     # An LTS image that Playwright's --with-deps supports.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Mostly headroom: installing the browsers' system packages once took
+    # 24 minutes because Ubuntu's package mirror was slow.
+    timeout-minutes: 45
     env:
       MONGOMS_DOWNLOAD_DIR: ${{ github.workspace }}/.cache/mongodb-binaries
     steps:
